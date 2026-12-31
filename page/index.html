@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Price sheet transformer</title>
+<style>
+:root {
+  --paper: #edf3e8; --sheet: #f8fbf4; --band: #e3ecdc; --rule: #b5c7ae; --edge: #738a6d;
+  --ink: #1b2a20; --soft: #47584b; --wrong: #b3261e; --wrong-paper: #f9e1dc;
+  --product: #1c4f9c; --term: #96480f; --tier: #6b2f7d; --collect: #56685a;
+  --row: 27px;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 Avenir Next, Avenir, Segoe UI, Helvetica Neue, Arial, sans-serif; font-variant-numeric: tabular-nums; }
+::selection { background: #cfe0f7; }
+main { max-width: 1120px; margin: 0 auto; padding: 40px 24px 72px; }
+h1 { font-size: clamp(30px, 4.6vw, 46px); line-height: 1.08; letter-spacing: -.02em; font-weight: 600; margin: 0 0 12px; text-wrap: balance; }
+h2 { font-size: 24px; line-height: 1.2; font-weight: 600; margin: 72px 0 8px; }
+h3 { font-size: 16px; font-weight: 600; margin: 0; }
+p { margin: 0 0 12px; max-width: 66ch; }
+label { font-weight: 600; }
+select, input, textarea, button { font: inherit; color: inherit; border: 1px solid var(--edge); border-radius: 3px; background: var(--sheet); min-height: 44px; padding: 6px 10px; }
+button { cursor: pointer; font-weight: 600; }
+button:hover { background: var(--band); }
+button:active { background: var(--rule); }
+button.main { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+button.main:hover { background: #31453a; }
+:focus-visible { outline: 3px solid var(--product); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 28px 0 32px; padding: 18px 0; border-block: 1px solid var(--edge); font-size: 20px; }
+.ask input { width: 5.5em; }
+.answer { font-size: clamp(28px, 4vw, 38px); font-weight: 600; letter-spacing: -.01em; margin-left: auto; line-height: 1.1; }
+.verdict { flex-basis: 100%; font-size: 16px; color: var(--soft); margin: 0; max-width: none; }
+.wrong .answer, .wrong .verdict { color: var(--wrong); }
+
+.view { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 12fr); gap: 40px; align-items: start; }
+.ledger { position: relative; background: var(--sheet); border: 1px solid var(--edge); padding-right: 118px; }
+.ledger svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.ledger h3 { padding: 10px 12px 4px; border-bottom: 1px solid var(--edge); }
+.token { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; height: var(--row); line-height: var(--row); padding: 0 12px; border-bottom: 1px solid var(--rule); }
+.token span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.token span + span { color: var(--soft); }
+.token.read { font-weight: 600; }
+.token.read span + span { color: inherit; }
+.token.product { background: #dbe7f7; } .token.term { background: #f7e6d5; } .token.tier { background: #ecdff0; }
+path { fill: none; stroke-width: 2.5; }
+path.product { stroke: var(--product); } path.term { stroke: var(--term); } path.tier { stroke: var(--tier); }
+path.collect { stroke: var(--collect); stroke-width: 1.25; }
+
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps > li { padding: 0 0 18px; margin: 0 0 18px; border-bottom: 1px solid var(--rule); }
+.steps > li:last-child { border: 0; margin: 0; }
+.steps dl { margin: 8px 0 0; display: grid; gap: 10px; }
+.steps dt { font-weight: 600; }
+.steps dd { margin: 0; }
+.product-ink { color: var(--product); } .term-ink { color: var(--term); } .tier-ink { color: var(--tier); }
+
+.break { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 12fr); gap: 40px; margin-top: 20px; align-items: start; }
+.presets { display: grid; margin: 0 0 24px; border-top: 1px solid var(--edge); }
+.presets button { text-align: left; font-weight: 400; background: none; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; padding: 10px 8px; }
+.presets button:hover { background: var(--band); }
+.presets button[aria-pressed=true] { background: var(--wrong-paper); font-weight: 600; }
+.field { display: grid; gap: 4px; margin-bottom: 12px; }
+.field select { width: 100%; }
+.pair { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.pair .field { margin: 0; flex: 1 1 120px; } .pair input { width: 100%; }
+.map { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; font-size: 14px; background: var(--sheet); border: 1px solid var(--edge); padding: 12px; }
+.map canvas { width: 100%; height: 20px; border-bottom: 1px solid var(--rule); display: block; }
+.map .axis { grid-column: 2; position: relative; height: 22px; color: var(--soft); }
+.map .axis span { position: absolute; transform: translateX(-50%); }
+.map .axis span:first-child { transform: none; } .map .axis span:last-child { transform: translateX(-100%); }
+#result { min-height: 5.2em; }
+#result strong { font-size: 20px; display: block; }
+textarea { width: 100%; min-height: 320px; line-height: 1.6; resize: vertical; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 15px; }
+.edit { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 12fr); gap: 40px; margin-top: 20px; }
+.error { color: var(--wrong); font-weight: 600; min-height: 1.5em; margin: 8px 0; }
+ul.plain { padding-left: 20px; margin: 0; max-width: 66ch; } ul.plain li { margin-bottom: 8px; }
+@media (max-width: 480px) { .map .axis span:nth-child(4) { display: none; } }
+@media (max-width: 800px) {
+  main { padding: 28px 16px 56px; }
+  .view, .break, .edit { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .answer { margin-left: 0; flex-basis: 100%; }
+  .ledger { padding-right: 96px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>A price sheet, turned into a transformer</h1>
+  <p>Every weight in this small model was calculated from the price sheet below. None were trained. Ask for a quote and follow the lines to see which rows each attention head reads.</p>
+
+  <form class="ask" id="ask" onsubmit="return false">
+    <label class="sr" for="product">Product</label><select id="product"></select>
+    <label class="sr" for="quantity">Seats</label><input id="quantity" inputmode="numeric" autocomplete="off" value="250"> seats
+    <label class="sr" for="term">Term</label><select id="term"></select> term
+    <output class="answer" id="answer"></output>
+    <p class="verdict" id="verdict" role="status"></p>
+  </form>
+
+  <div class="view">
+    <div class="ledger" id="ledger"></div>
+    <ol class="steps" id="steps"></ol>
+  </div>
+
+  <h2>Break a weight</h2>
+  <p>Change one number inside the model. Every quote is then worked out again and compared with an ordinary calculator.</p>
+  <div class="break">
+    <div>
+      <div class="presets" id="presets"></div>
+      <div class="field"><label for="weight">Or choose any weight</label><select id="weight"></select></div>
+      <div class="pair">
+        <div class="field"><label for="value">New value</label><input id="value" inputmode="decimal" autocomplete="off"></div>
+        <button class="main" id="set">Change it</button>
+        <button id="reset">Restore all</button>
+      </div>
+      <p class="error" id="weight-error" role="alert"></p>
+    </div>
+    <div>
+      <p id="result" role="status"></p>
+      <div class="map" id="map"></div>
+      <p style="margin-top:8px;font-size:15px;color:var(--soft)">Seats run from left to right, stretched so small orders stay visible. Red marks a wrong quote.</p>
+    </div>
+  </div>
+
+  <h2>Use your own prices</h2>
+  <div class="edit">
+    <div>
+      <label for="csv">Price sheet</label>
+      <textarea id="csv" spellcheck="false">__SHEET__</textarea>
+      <p class="error" id="csv-error" role="alert"></p>
+      <button class="main" id="rebuild">Calculate the weights</button>
+    </div>
+    <div>
+      <p>Prices are per seat per month. A tier starts at the quantity you give, and its discount applies to every seat. The sheet stays in this page.</p>
+      <h3 style="margin:24px 0 8px">What this is, and what it isn't</h3>
+      <ul class="plain">
+        <li>It is a decoder-only transformer with softmax attention, gated feed-forward layers and a causal mask. It leaves out layer norm.</li>
+        <li id="size"></li>
+        <li>It answers with a number. It doesn't write text, and it can't answer anything outside its sheet.</li>
+        <li>An ordinary formula is simpler and faster for real quotes. This model is for seeing how attention can look something up.</li>
+      </ul>
+    </div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0));
+const engine = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+function ask(text) {
+  const data = new TextEncoder().encode(text);
+  const at = engine.input(data.length);
+  new Uint8Array(engine.memory.buffer, at, data.length).set(data);
+  const worked = engine.request();
+  const answer = new TextDecoder().decode(new Uint8Array(engine.memory.buffer, engine.answer(), engine.answer_length()));
+  if (!worked) throw new Error(answer);
+  return JSON.parse(answer);
+}
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const plain = (x) => x === null || x === undefined ? "not a number" : x.toLocaleString("en-US", { maximumFractionDigits: 4 });
+const title = (w) => w.name.replace(/: price$/, ": price in cents");
+const money = (dollars) => dollars === null ? "not a number" : dollars.toLocaleString("en-US", { style: "currency", currency: "USD" });
+/** Model units are millionths of a dollar. Half a cent rounds up. */
+const total = (x) => x === null ? "not a number" : money(Math.floor(x / 10000 + 0.5) / 100);
+
+let sheet, weights, quote, changed = null, run = 0;
+const HEADS = ["product", "term", "collect", "tier"];
+
+function fill(select, names, keep) {
+  select.replaceChildren(...names.map((name, i) => { const o = el("option", "", name); o.value = i; return o; }));
+  const index = names.indexOf(keep);
+  select.value = index < 0 ? 0 : index;
+}
+function load(first) {
+  const old = first ? ["Pro", "2-year"] : [$("product"), $("term")].map((s) => s.selectedOptions[0]?.textContent);
+  ask("load\n" + $("csv").value);
+  sheet = ask("sheet");
+  weights = ask("weights");
+  fill($("product"), sheet.products.map((p) => p.name), old[0]);
+  fill($("term"), sheet.terms.map((t) => t.name), old[1]);
+  $("size").textContent = `This sheet gives ${plain(weights.weights.length)} weights that aren't zero, out of ${plain(weights.total)}.`;
+  listWeights();
+  changed = null;
+  refresh();
+}
+
+function showQuote() {
+  const quantity = $("quantity").value.trim().replaceAll(",", "");
+  $("ask").classList.remove("wrong");
+  try {
+    if (!/^\d+$/.test(quantity)) throw new Error("Enter a whole number of seats from 1 to 9,999.");
+    quote = ask(`quote ${$("product").value} ${$("term").value} ${quantity}`);
+  } catch (error) {
+    $("answer").textContent = "";
+    $("verdict").textContent = error.message;
+    return;
+  }
+  $("answer").textContent = total(quote.output);
+  $("ask").classList.toggle("wrong", !quote.right);
+  $("verdict").textContent = quote.right ? "For the whole term. An ordinary calculator gives exactly the same amount."
+    : `This is wrong. The calculator gives ${total(quote.expected)}.`;
+  drawLedger();
+  drawSteps();
+}
+
+function drawLedger() {
+  const { tokens, attention, state } = quote;
+  const last = tokens.length - 1, first = tokens.length - 9;
+  const [p, t] = [sheet.products.length, sheet.terms.length];
+  // Which question token's reading to draw for each head.
+  const readers = [first, first + 6, last, last];
+  const ledger = $("ledger");
+  ledger.replaceChildren();
+  const rows = [];
+  const marks = new Map();
+  const lines = [];
+  HEADS.forEach((kind, h) => attention[readers[h]][h].forEach((w, source) => {
+    if (w < 0.001 || source === 0) return;
+    lines.push({ kind, from: readers[h], to: source, w });
+    if (kind !== "collect") marks.set(source, kind);
+  }));
+  const heading = { 1: "Products", [1 + p]: "Terms", [1 + p + t]: "Volume tiers", [first]: "Question" };
+  tokens.forEach((name, i) => {
+    if (i === 0) return;
+    if (heading[i]) ledger.append(el("h3", "", heading[i]));
+    const s = state[i], row = el("div", "token" + (marks.has(i) ? ` read ${marks.get(i)}` : ""));
+    row.append(el("span", "", name.replace(/ row$/, "")));
+    let value = "";
+    if (s["is product row"]) value = money((s.price ?? 0) / 100);
+    else if (s["is term row"]) value = `${plain(s.months ?? 0)} month${s.months === 1 ? "" : "s"}, ${plain(100 - (s["term keep %"] ?? 0))}% off`;
+    else if (s["is tier row"]) value = `${plain(100 - (s["tier keep %"] ?? 0))}% off`;
+    row.append(el("span", "", value));
+    ledger.append(row);
+    rows[i] = row;
+  });
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  const edge = ledger.clientWidth - parseFloat(getComputedStyle(ledger).paddingRight);
+  const room = ledger.clientWidth - edge - 10;
+  const tall = rows[last].offsetTop;
+  const middle = (i) => rows[i].offsetTop + rows[i].offsetHeight / 2;
+  for (const { kind, from, to, w } of lines) {
+    const [a, b] = [middle(from), middle(to)];
+    const reach = kind === "collect" ? 14 + 0.18 * room * (a - b) / (9 * 27) : room * (0.45 + 0.55 * (a - b) / tall);
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    // A curve's widest point is three quarters of the way to its control points.
+    path.setAttribute("d", `M${edge} ${a} C${edge + reach * 4 / 3} ${a} ${edge + reach * 4 / 3} ${b} ${edge} ${b}`);
+    path.setAttribute("class", kind);
+    if (kind !== "collect") path.style.opacity = 0.35 + 0.65 * w;
+    svg.append(path);
+  }
+  ledger.append(svg);
+}
+
+function drawSteps() {
+  const { tokens, attention, state } = quote;
+  const last = tokens.length - 1, first = tokens.length - 9;
+  const s = (name, token = last) => state[token][name] ?? 0;
+  const reads = (token, head) => {
+    const found = attention[token][head].map((w, i) => [w, i]).filter(([w]) => w >= 0.001).sort((a, b) => b[0] - a[0]);
+    if (found[0]?.[1] === 0) return "reads no row";
+    if (!found.length) return "breaks down";
+    return "reads " + found.slice(0, 3).map(([w, i]) => `the ${tokens[i].endsWith(" row") ? tokens[i] : `"${tokens[i]}" token`}${w < 0.999 ? ` (${plain(w * 100)}%)` : ""}`).join(", ") + (found.length > 3 ? " and others" : "");
+  };
+  const eight = attention[last][2].slice(first, last).every((w) => w === 0.125);
+  const digits = [1, 2, 3, 4].map((d) => plain(s("digit value", first + d))).join(" + ");
+  const steps = [
+    ["Block 1", [
+      ["Head: find the product", "product", `"${tokens[first]}" ${reads(first, 0)} and copies ${money(s("found price", first) / 100)} a month.`],
+      ["Head: find the term", "term", `"${tokens[first + 6]}" ${reads(first + 6, 1)} and copies ${plain(s("found months", first + 6))} month${s("found months", first + 6) === 1 ? "" : "s"} at ${plain(s("found term keep %", first + 6))}% of the price.`],
+      ["Feed-forward: read the digits", "", `Each digit is multiplied by its place: ${digits}.`],
+    ]],
+    ["Block 2", [
+      ["Head: collect the question", "", `"=" ${eight ? "reads all eight question tokens equally" : reads(last, 2)}. It now holds ${plain(s("quantity"))} seats.`],
+      ["Feed-forward: multiply", "", `${money(s("quote price") / 100)} × ${plain(s("quantity"))} seats = ${money(s("price × quantity") / 100)} a month before discounts.`],
+    ]],
+    ["Block 3", [
+      ["Head: find the volume tier", "tier", `"=" ${reads(last, 3)} and copies ${plain(s("found tier keep %"))}% of the price.`],
+      ["Feed-forward: multiply", "", `${plain(s("found tier keep %"))}% × ${plain(s("quote term keep %"))}% × ${plain(s("quote months"))} months = ${plain(s("all factors") / 10000)} months at full price.`],
+    ]],
+    ["Block 4", [
+      ["Feed-forward: multiply", "", `${money(s("price × quantity") / 100)} × ${plain(s("all factors") / 10000)} = ${total(quote.output)}.`],
+    ]],
+  ];
+  $("steps").replaceChildren(...steps.map(([name, parts]) => {
+    const item = el("li"), dl = el("dl");
+    for (const [title, kind, text] of parts) {
+      const box = el("div");
+      box.append(el("dt", kind && `${kind}-ink`, title), el("dd", "", text));
+      dl.append(box);
+    }
+    item.append(el("h3", "", name), dl);
+    return item;
+  }));
+}
+
+function listWeights() {
+  const groups = new Map();
+  weights.weights.forEach((w, i) => {
+    if (!groups.has(w.group)) { const g = el("optgroup"); g.label = w.group; groups.set(w.group, g); }
+    const option = el("option", "", `${title(w)} = ${plain(w.value)}`);
+    option.value = i;
+    groups.get(w.group).append(option);
+  });
+  $("weight").replaceChildren(...groups.values());
+  const find = (group, name) => weights.weights.findIndex((w) => w.group.includes(group) && w.name === name);
+  const product = sheet.products[Math.min(2, sheet.products.length - 1)];
+  const presets = [[`Raise the ${product.name} price by $1.00`, find("embeddings", `${product.name} row: price`), product.cents + 100]];
+  const tier = sheet.tiers[2] ?? sheet.tiers[1];
+  if (tier) {
+    const offset = find("embeddings", `${tier.from}+ row: tier offset`);
+    presets.push([`Start the ${plain(tier.from)}+ tier 10 seats early`, offset, weights.weights[offset].value + 10]);
+  }
+  presets.push(
+    ["Make hundreds count as 90", weights.weights.findIndex((w) => w.group === "Position embeddings" && w.value === 100), 90],
+    ["Halve one weight in the product lookup", find("Find the product", "Query 1: product asked id"), 1000],
+    ["Switch off the term lookup", find("Find the term", "Query 2: is term asked"), 0],
+  );
+  $("presets").replaceChildren(...presets.map(([label, index, value]) => {
+    const button = el("button", "", label);
+    button.type = "button";
+    button.setAttribute("aria-pressed", "false");
+    button.onclick = () => { ask("reset"); changed = null; $("weight").value = index; $("value").value = value; change(button); };
+    return button;
+  }));
+  $("value").value = weights.weights[$("weight").value].value;
+}
+
+function change(pressed) {
+  $("weight-error").textContent = "";
+  const w = weights.weights[$("weight").value], value = $("value").value.trim().replaceAll(",", "");
+  try {
+    if (value === "") throw new Error("Enter a number.");
+    ask(`set ${w.tensor} ${w.cell} ${value}`);
+  } catch (error) { $("weight-error").textContent = error.message; return; }
+  for (const button of $("presets").children) button.setAttribute("aria-pressed", String(button === pressed));
+  changed = changed && !pressed && changed.w !== w ? { several: true } : { w, value: Number(value) };
+  refresh();
+}
+function restore() {
+  ask("reset");
+  changed = null;
+  $("weight-error").textContent = "";
+  for (const button of $("presets").children) button.setAttribute("aria-pressed", "false");
+  $("value").value = weights.weights[$("weight").value].value;
+  refresh();
+}
+
+async function checkAll() {
+  const mine = ++run, map = $("map"), lanes = [];
+  const place = (q) => Math.log10(q) / Math.log10(10000);
+  map.replaceChildren();
+  sheet.products.forEach((p, i) => sheet.terms.forEach((t, j) => {
+    const canvas = el("canvas");
+    canvas.setAttribute("aria-hidden", "true");
+    map.append(el("span", "", `${p.name}, ${t.name}`), canvas);
+    lanes.push({ canvas, i, j });
+  }));
+  const axis = el("div", "axis");
+  for (const q of [1, 10, 100, 1000, 9999]) { const mark = el("span", "", plain(q)); mark.style.left = `${place(q) * 100}%`; axis.append(mark); }
+  map.append(axis);
+  let checked = 0, wrong = 0, worst = null;
+  const what = !changed ? "The calculated weights" : changed.several ? "Several weights changed"
+    : `${title(changed.w)}: ${plain(changed.w.value)} is now ${plain(changed.value)}`;
+  const say = (headline, detail) => $("result").replaceChildren(el("strong", "", headline), document.createTextNode(detail));
+  for (const { canvas, i, j } of lanes) {
+    say(`Checking: ${plain(checked)} of ${plain(lanes.length * 9999)} quotes`, what);
+    await new Promise((done) => setTimeout(done));
+    if (mine !== run) return;
+    const part = ask(`check ${i} ${j}`);
+    checked += part.checked; wrong += part.wrong;
+    const size = (w) => w.model === null ? Infinity : Math.abs(w.model - w.expected);
+    if (part.worst && (!worst || size(part.worst) > size(worst))) worst = { ...part.worst, i, j };
+    canvas.width = canvas.clientWidth * devicePixelRatio;
+    canvas.height = 1;
+    const ink = canvas.getContext("2d");
+    ink.fillStyle = "#b3261e";
+    for (const [from, to] of part.ranges) {
+      const x = place(from) * canvas.width;
+      ink.fillRect(x, 0, Math.max(1, place(to + 1) * canvas.width - x), 1);
+    }
+  }
+  if (!wrong) return say(`All ${plain(checked)} quotes are right`, `${what}.${changed ? " This change made no difference." : ""}`);
+  say(`${plain(wrong)} of ${plain(checked)} quotes are wrong`, `${what}. The largest error is ${sheet.products[worst.i].name}, ${sheet.terms[worst.j].name}, ${plain(worst.quantity)} seats: ${total(worst.model)}, but it should be ${total(worst.expected)}.`);
+}
+
+function refresh() { showQuote(); checkAll(); }
+$("product").onchange = $("term").onchange = $("quantity").oninput = showQuote;
+$("weight").onchange = () => { $("value").value = weights.weights[$("weight").value].value; };
+$("set").onclick = () => change(null);
+$("reset").onclick = restore;
+$("rebuild").onclick = () => {
+  $("csv-error").textContent = "";
+  try { load(false); scrollTo({ top: 0 }); } catch (error) { $("csv-error").textContent = error.message; }
+};
+let resize;
+addEventListener("resize", () => { clearTimeout(resize); resize = setTimeout(() => quote && drawLedger(), 100); });
+load(true);
+</script>
+</body>
+</html>

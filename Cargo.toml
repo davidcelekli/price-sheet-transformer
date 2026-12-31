@@ -1,0 +1,21 @@
+[package]
+name = "price-sheet-transformer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Turns a price sheet into a small transformer whose weights are calculated, not trained."
+
+[lib]
+name = "price_sheet"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "price-sheet"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[profile.test]
+opt-level = 2

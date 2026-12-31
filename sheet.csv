@@ -1,0 +1,14 @@
+kind,name,value,months
+product,Starter,19.00
+product,Team,35.50
+product,Pro,49.00
+product,Security,12.25
+product,Analytics,27.99
+term,1-year,0%,12
+term,2-year,8%,24
+term,3-year,15%,36
+tier,1,0%
+tier,50,5%
+tier,200,12%
+tier,1000,20%
+tier,5000,28%
