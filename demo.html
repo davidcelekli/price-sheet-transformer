@@ -69,7 +69,7 @@ nav button[aria-pressed=true] { color: var(--ink); border-bottom-color: var(--li
 textarea { min-height: 260px; resize: vertical; font: 14px/1.6 ui-monospace, Menlo, Consolas, monospace; }
 body.side .foot { right: 392px; }
 
-.deal { position: fixed; inset: 76px 0 0; padding: 0 32px 20px; display: grid; grid-template-rows: auto 1fr auto auto; gap: 14px; overflow: auto; }
+.deal { position: fixed; inset: 76px 0 0; padding: 0 32px 12px; display: grid; grid-template-rows: auto 1fr auto auto; gap: 10px; overflow: auto; }
 .intro { display: flex; align-items: baseline; gap: 8px 24px; flex-wrap: wrap; } .intro { display: grid; gap: 4px; } .intro h1 { font-size: 34px; font-weight: 500; line-height: 1.15; letter-spacing: -.015em; } .intro p { color: var(--soft); }
 .board { position: relative; display: grid; grid-template-columns: 284px minmax(0, 1fr) 260px; gap: 52px; align-items: start; }
 #wires { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
@@ -108,8 +108,8 @@ body.side .foot { right: 392px; }
   .answer { grid-template-columns: 270px minmax(0, 1fr); gap: 8px 28px; } .answer p { font-size: 15px; line-height: 1.35; } .path { gap: 4px 9px; } .part b { font-size: 16px; }
 }
 @media (min-width: 1081px) and (max-height: 860px) {
-  .deal { gap: 8px; padding-bottom: 12px; } .answer { padding-top: 10px; min-height: 92px; }
-  .rate { min-height: 29px; } .rate button { min-height: 28px; } .rate:has(b) { min-height: 24px; font-size: 14px; } .card h3 { margin-top: 10px; }
+  .deal { inset: 68px 0 0; gap: 6px; padding-bottom: 8px; } .intro { gap: 0; } .intro h1 { font-size: 25px; } .answer { padding-top: 8px; min-height: 84px; } .proof button { min-height: 34px; padding: 2px 12px; }
+  .rate { min-height: 27px; } .rate button { min-height: 26px; } .rate input { min-height: 24px; padding-block: 0; } .rate:has(b) { min-height: 21px; font-size: 14px; } .card h3 { margin-top: 7px; } .card p { line-height: 1.15; } #rates { margin-top: 4px; }
   .line { min-height: 40px; } .line select, .line input { min-height: 34px; } .line .amount, .line .remove { min-height: 38px; } #add-line { min-height: 36px; margin-top: 6px; }
   .sum { padding: 4px 8px; } .sum.big { padding-bottom: 8px; }
 }
@@ -1608,8 +1608,8 @@ const readsOf = (token, head) => form.reads.filter(([t, h]) => t === token && ca
 /** What each summary amount takes from one line: its monthly charge times some months, plus its one-time charge. */
 const share = (sum, i) => { const s = form.answers[MOST_LINES + sum].token, l = form.answers[i].token; return of(l, "line monthly") * of(s, "months counted") + of(l, "line one-time") * of(s, "one-time counted"); };
 
-/** A new deal opens on its largest line, because one path is easier to follow than all of them. */
-const largest = () => ({ line: deal.lines.reduce((best, _, i) => (form.answers[i].output > form.answers[best].output ? i : best), 0) });
+/** A new deal opens on its largest line, because one path is easier to follow than all of them. Narrow pages show the totals first, so they open on the total. */
+const largest = () => (innerWidth <= 1080 ? { sum: 3 } : { line: deal.lines.reduce((best, _, i) => (form.answers[i].output > form.answers[best].output ? i : best), 0) });
 
 function runDeal() {
   form = desk(`deal ${deal.term} ${deal.discount} ${deal.billing} ${deal.lines.map(([i, q]) => `${i}:${q}`).join(" ")}`.trimEnd());

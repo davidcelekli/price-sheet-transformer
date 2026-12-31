@@ -19,8 +19,8 @@ const readsOf = (token, head) => form.reads.filter(([t, h]) => t === token && ca
 /** What each summary amount takes from one line: its monthly charge times some months, plus its one-time charge. */
 const share = (sum, i) => { const s = form.answers[MOST_LINES + sum].token, l = form.answers[i].token; return of(l, "line monthly") * of(s, "months counted") + of(l, "line one-time") * of(s, "one-time counted"); };
 
-/** A new deal opens on its largest line, because one path is easier to follow than all of them. */
-const largest = () => ({ line: deal.lines.reduce((best, _, i) => (form.answers[i].output > form.answers[best].output ? i : best), 0) });
+/** A new deal opens on its largest line, because one path is easier to follow than all of them. Narrow pages show the totals first, so they open on the total. */
+const largest = () => (innerWidth <= 1080 ? { sum: 3 } : { line: deal.lines.reduce((best, _, i) => (form.answers[i].output > form.answers[best].output ? i : best), 0) });
 
 function runDeal() {
   form = desk(`deal ${deal.term} ${deal.discount} ${deal.billing} ${deal.lines.map(([i, q]) => `${i}:${q}`).join(" ")}`.trimEnd());
