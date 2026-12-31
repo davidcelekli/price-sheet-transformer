@@ -1,14 +1,16 @@
 #!/bin/sh
-# Builds the web page: one file, with the engine inside. Needs the wasm32-unknown-unknown target.
+# Builds the two web pages, each one file with the engine inside. Needs the wasm32-unknown-unknown target.
 set -eu
 cd "$(dirname "$0")"
 cargo build --release --lib --target wasm32-unknown-unknown
 python3 - <<'PY'
 import base64, pathlib
 wasm = pathlib.Path("target/wasm32-unknown-unknown/release/price_sheet.wasm").read_bytes()
-page = pathlib.Path("page/index.html").read_text()
-page = page.replace("__WASM__", base64.b64encode(wasm).decode()).replace("__SHEET__", pathlib.Path("sheet.csv").read_text().strip())
-out = pathlib.Path("demo.html")
-out.write_text(page)
-print(f"{out}: {out.stat().st_size // 1024} KB")
+read = lambda name: pathlib.Path(name).read_text()
+wasm = base64.b64encode(wasm).decode()
+for source, target in [("page/index.html", "demo.html"), ("page/simple.html", "simple.html")]:
+    page = read(source).replace("__SCENE__", read("page/scene.js")).replace("__FILM__", read("page/film.js")).replace("__APP__", read("page/app.js"))
+    page = page.replace("__WASM__", wasm).replace("__SHEET__", read("sheet.csv").strip())
+    pathlib.Path(target).write_text(page)
+    print(f"{target}: {len(page) // 1024} KB")
 PY

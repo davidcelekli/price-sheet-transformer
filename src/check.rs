@@ -28,9 +28,14 @@ pub fn check(sheet: &Sheet, compiled: &Compiled, product: usize, term: usize) ->
     compiled.rows.iter().for_each(|token| runner.read(*token));
     let start = runner.length();
     let mut wrong = vec![];
+    let mut before = [usize::MAX; 9];
     for quantity in 1..=MAX_QUANTITY {
-        runner.rewind(start);
-        compiled.question(product, quantity, term).into_iter().for_each(|token| runner.read(token));
+        // Tokens up to the first changed digit are already read, and later tokens can't affect them.
+        let question = compiled.question(product, quantity, term);
+        let same = question.iter().zip(before).take_while(|(a, b)| **a == *b).count();
+        runner.rewind(start + same);
+        question[same..].iter().for_each(|token| runner.read(*token));
+        before = question;
         let (model, expected) = (runner.output(), calculate(sheet, product, quantity, term));
         if !matches(model, expected) {
             wrong.push(Wrong { quantity, model, expected });
