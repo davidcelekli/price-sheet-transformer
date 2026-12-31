@@ -122,3 +122,7 @@ cargo test
 ## Related work
 
 The idea of calculating weights isn't new. [transformer-vm](https://github.com/Percepta-Core/transformer-vm) and [wsp-compiler](https://github.com/ahmedehabb/wsp-compiler) compile general programs into transformers, and [weight-space-programming](https://github.com/ctrimm/weight-space-programming) writes US benefit formulas as small networks. This project uses none of their code.
+
+## Licence
+
+[MIT](LICENSE)

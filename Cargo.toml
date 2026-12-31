@@ -3,6 +3,7 @@ name = "price-sheet-transformer"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
 description = "Turns a price sheet into a small transformer whose weights are calculated, not trained."
 
 [lib]
