@@ -3,7 +3,7 @@
  * Every frame follows from the time and the current order, so the film can be paused, dragged and changed.
  * The numbers come from the model, or from the small training run below.
  */
-const film = { t: 0, playing: false, speed: 1, voice: false, knob: null, chapters: [], paint: [], end: 0, last: 0, said: -1, wait: false, shown: null, wall: null, red: null };
+const film = { t: 0, playing: false, speed: 2, voice: false, knob: null, chapters: [], paint: [], end: 0, last: 0, said: -1, wait: false, shown: null, wall: null, red: null };
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
 const mix = (a, b, t) => a + (b - a) * t;
@@ -261,10 +261,10 @@ const filmView = () => { const { view, focus } = lineNow(); if (scene.flat && !v
 function filmCamera() {
   if (scene.flat) return flatPicture();
   const list = filmView().map((n) => scene.plates[n]), room = openRoom(), { zoom } = lineNow(), { field } = scene;
-  if (!list.length) return scene.look({ target: [9 - 0.9, 0.05, -15], fit: [field.w + 3.6, field.h + 1.5], room, speed: 4.5, wall: 1 });
-  if (zoom && innerWidth <= 820) return scene.look({ target: part(SHEET, zoom.x, zoom.y), fit: zoom.fit, yaw: 0.2, pitch: 0.03, room, speed: 4.5, wall: 0 });
+  if (!list.length) return scene.look({ target: [9 - 0.9, 0.05, -15], fit: [field.w + 3.6, field.h + 1.5], room, speed: 4.5 * Math.max(1, film.speed), wall: 1 });
+  if (zoom && innerWidth <= 820) return scene.look({ target: part(SHEET, zoom.x, zoom.y), fit: zoom.fit, yaw: 0.2, pitch: 0.03, room, speed: 4.5 * Math.max(1, film.speed), wall: 0 });
   const left = Math.min(...list.map((p) => p.x - p.w / 2)), right = Math.max(...list.map((p) => p.x + p.w / 2));
-  scene.look({ target: [(left + right) / 2, 0, list.reduce((sum, p) => sum + p.z, 0) / list.length], fit: [right - left + 0.6, Math.max(...list.map((p) => p.h)) + 0.4], yaw: list.length > 1 ? 0.24 : 0.2, pitch: 0.03, room, speed: 4.5, wall: 0 });
+  scene.look({ target: [(left + right) / 2, 0, list.reduce((sum, p) => sum + p.z, 0) / list.length], fit: [right - left + 0.6, Math.max(...list.map((p) => p.h)) + 0.4], yaw: list.length > 1 ? 0.24 : 0.2, pitch: 0.03, room, speed: 4.5 * Math.max(1, film.speed), wall: 0 });
 }
 /** Finds the quotes that go wrong when the film's price weight changes, ready for the wall. */
 function lookAhead() {
@@ -370,7 +370,7 @@ function setUpFilm() {
   $("next").onclick = () => stepFilm(1);
   $("seek").oninput = () => seekFilm(Number($("seek").value));
   $("chapter").onchange = () => { const c = film.chapters[$("chapter").value]; seekFilm(film.playing ? c.start : c.lines[0].end - 0.05); };
-  $("speed").onclick = () => { film.speed = { 1: 1.5, 1.5: 0.75, 0.75: 1 }[film.speed]; $("speed").textContent = `${film.speed}×`; $("speed").setAttribute("aria-label", `Speed: ${film.speed} times`); hush(); };
+  $("speed").onclick = () => { film.speed = { 2: 1.5, 1.5: 1, 1: 0.75, 0.75: 2 }[film.speed]; $("speed").textContent = `${film.speed}×`; $("speed").setAttribute("aria-label", `Speed: ${film.speed} times`); hush(); };
   $("voice").onclick = () => { film.voice = !film.voice && Boolean(localVoice()); $("voice").textContent = film.voice ? "Voice on" : "Voice off"; $("voice").setAttribute("aria-pressed", String(film.voice)); hush(); };
   const findVoice = () => { $("voice").hidden = !localVoice(); };
   findVoice(); globalThis.speechSynthesis?.addEventListener?.("voiceschanged", findVoice);
