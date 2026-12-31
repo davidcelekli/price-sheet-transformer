@@ -53,12 +53,12 @@ if (!scene) {
   const nothing = () => {};
   const field = { shown: [], states: new Uint8Array(0) };
   const plate = (width, height) => { const art = Object.assign(document.createElement("canvas"), { width, height }); return { art, ink: art.getContext("2d") }; };
-  const plates = [plate(1620, 1050), ...Array.from({ length: 4 }, () => plate(1080, 750))];
+  const plates = [plate(1620, 1050), ...Array.from({ length: 12 }, () => plate(1080, 750))];
   scene = { flat: true, plates, field, look: nothing, setBeams: nothing, sendStates: nothing, upload: nothing, wake: nothing, show: nothing, hide: nothing, spot: () => [0, 0, 0],
     setField(p, t) { field.states = new Uint8Array(p * t * 9999); } };
 }
 
-let csv, sheet, weights, quote, sound, asked = { product: 2, seats: 250, term: 1 };
+let csv, sheet, weights, quote, sound, asked = { product: 2, seats: 1250, term: 2 };
 let mode = "deal", stage = 0, timer = 0, changes = [], game = null;
 
 // The background worker
@@ -72,19 +72,21 @@ try {
   post = (message) => worker.postMessage(message);
 } catch { post = checker(startEngine(WASM), receive); }
 let pending = null;
-function check(tiles, handler, finished) {
+/** Marks one tile of quotes as right, then the wrong ones among them. */
+function mark(states, tile, ranges) {
+  states.fill(1, tile * 9999, (tile + 1) * 9999);
+  for (const [from, to] of ranges) states.fill(2, tile * 9999 + from - 1, tile * 9999 + to);
+}
+/** `paint` is off when the film checks a changed weight ahead of time. */
+function check(tiles, handler, finished, paint = true, made = changes) {
   const mine = ++job;
   let left = tiles.length;
   onPart = ({ tile, part }) => {
-    const { states } = scene.field;
-    states.fill(1, tile * 9999, (tile + 1) * 9999);
-    for (const [from, to] of part.ranges) states.fill(2, tile * 9999 + from - 1, tile * 9999 + to);
-    scene.show(tile);
-    scene.sendStates();
+    if (paint) { mark(scene.field.states, tile, part.ranges); scene.show(tile); scene.sendStates(); }
     handler(tile, part);
     if (!--left && mine === job) { pending = null; finished(); }
   };
-  pending = { job: mine, csv, changes, tiles, terms: sheet.terms.length };
+  pending = { job: mine, csv, changes: made.map(({ tensor, cell, value }) => ({ tensor, cell, value })), tiles, terms: sheet.terms.length };
   post(pending);
 }
 
@@ -157,7 +159,7 @@ function words() {
   ][stage];
 }
 function say(heading, text, bad) {
-  $("words").replaceChildren(el(stage === 0 && mode === "quote" ? "h1" : "h2", "", heading), el("p", bad ? "bad" : "", text));
+  $("words").replaceChildren(el(mode === "learn" ? "h1" : "h2", "", heading), el("p", bad ? "bad" : "", text));
 }
 
 // Drawing on the glass
@@ -186,54 +188,64 @@ function pane(p, paint) {
   paint(write, w, h, ink);
   scene.upload(p);
 }
-function drawPlates() {
-  const last = tokenCount() - 1, first = last - 8;
+/** How a plate looks at one moment. The film changes these; everywhere else the whole plate shows. */
+const WHOLE = { row: () => 1, token: () => 1, lit: null, label: () => null, band: () => 0, head: "", under: () => "", part: () => 1 };
+const drawPlates = () => [0, 1, 2, 3, 4].forEach((n) => paintPlate(n));
+function paintPlate(n, change = {}) {
+  const look = { ...WHOLE, ...change }, last = tokenCount() - 1, first = last - 8;
   const v = (key, token) => value(quote, key, token);
   const color = (key, token) => v(key, token) === value(sound, key, token) ? WHITE : RED;
-  const groups = [["Products", sheet.products], ["Terms", sheet.terms], ["Volume tiers", sheet.tiers]];
-  const read = new Set([[first, 0], [first + 6, 1], [last, 3]].flatMap(([t, h]) => quote.attention[t][h].flatMap((w, i) => w > 0.001 && i ? [i] : [])));
-  spots = { row: [], token: [] };
-  pane(scene.plates[0], (write, w, h, ink) => {
-    const most = Math.max(...groups.map(([, rows]) => rows.length)), gap = Math.min(92, 640 / most), size = Math.min(44, gap * 0.56);
-    let token = 1;
-    groups.forEach(([heading, rows], g) => {
-      const left = 70 + g * 510, right = left + 440;
-      write(heading, left, 90, 34, { color: MINT, alpha: 0.75 });
-      ink.fillStyle = css(MINT, 0.35); ink.fillRect(left, 128, 440, 2);
-      rows.forEach((_, i) => {
-        const y = 128 + gap * (i + 0.6), on = read.has(token), keys = [["price"], ["term keep %", "months"], ["tier keep %", "tier offset"]][g];
-        const tone = keys.some((k) => color(k, token) === RED) ? RED : WHITE, alpha = on ? 1 : 0.62;
-        const label = [() => money(v("price", token) / 100), () => `${plain(v("months", token))} mo, ${plain(100 - v("term keep %", token))}% off`, () => `${plain(100 - v("tier keep %", token))}% off`][g]();
-        write(quote.tokens[token].replace(/ row$/, ""), left, y, size, { alpha, color: tone, room: g === 1 ? 150 : 230 });
-        write(label, right, y, size, { alpha, align: "right", color: tone, room: g === 1 ? 280 : 200 });
-        spots.row[token] = [left + 220, y + size * 0.62];
-        token++;
+  if (n === 0) {
+    const groups = [["Plans", sheet.products], ["Contracts", sheet.terms], ["Volume discounts", sheet.tiers]];
+    const read = new Set([[first, 0], [first + 6, 1], [last, 3]].flatMap(([t, h]) => quote.attention[t][h].flatMap((w, i) => w > 0.001 && i ? [i] : [])));
+    spots = { row: [], token: [] };
+    return pane(scene.plates[0], (write, w, h, ink) => {
+      const most = Math.max(...groups.map(([, rows]) => rows.length)), gap = Math.min(92, 640 / most), size = Math.min(44, gap * 0.56);
+      let token = 1;
+      groups.forEach(([heading, rows], g) => {
+        const left = 70 + g * 510, right = left + 440, seen = look.row(token);
+        write(heading, left, 90, 34, { color: MINT, alpha: 0.75 * seen });
+        if (g === 0) write(look.head, right, 90, 34, { color: MINT, align: "right" });
+        ink.fillStyle = css(MINT, 0.35 * seen); ink.fillRect(left, 128, 440, 2);
+        rows.forEach((_, i) => {
+          const y = 128 + gap * (i + 0.6), on = look.lit ? look.lit(token) : Number(read.has(token)), keys = [["price"], ["term keep %", "months"], ["tier keep %", "tier offset"]][g];
+          const tone = keys.some((k) => color(k, token) === RED) ? RED : WHITE, alpha = (0.62 + 0.38 * on) * look.row(token);
+          const label = [() => money(v("price", token) / 100), () => `${plain(v("months", token))} mo, ${plain(100 - v("term keep %", token))}% off`, () => `${plain(100 - v("tier keep %", token))}% off`][g]();
+          ink.fillStyle = css(MINT, 0.3 * look.band(token)); ink.fillRect(left - 14, y - gap * 0.42, 468, gap * 0.84);
+          write(quote.tokens[token].replace(/ row$/, ""), left, y, size, { alpha, color: tone, room: g === 1 ? 150 : 230 });
+          const other = look.label(token);
+          write(other ?? label, right, y, size, { alpha, align: "right", color: other ? MINT : tone, room: g === 1 ? 280 : 200 });
+          spots.row[token] = [left + 220, y + size * 0.62];
+          token++;
+        });
+      });
+      ink.fillStyle = css(MINT, 0.35); ink.fillRect(70, h - 216, w - 140, 2);
+      const shares = [2.6, 1, 1, 1, 1, 1.5, 2, 1.3, 1], unit = (w - 140) / shares.reduce((a, b) => a + b);
+      let x = 70;
+      shares.forEach((share, i) => {
+        write(quote.tokens[first + i], x + share * unit / 2, h - 116, 58, { align: "center", alpha: look.token(i), room: share * unit - 16, color: i > 0 && i < 5 && color("digit value", first + i) === RED ? RED : WHITE });
+        write(look.under(i), x + share * unit / 2, h - 52, 34, { align: "center", color: MINT });
+        spots.token[first + i] = [x + share * unit / 2, h - 158];
+        x += share * unit;
       });
     });
-    ink.fillStyle = css(MINT, 0.35); ink.fillRect(70, h - 216, w - 140, 2);
-    const shares = [2.6, 1, 1, 1, 1, 1.5, 2, 1.3, 1], unit = (w - 140) / shares.reduce((a, b) => a + b);
-    let x = 70;
-    shares.forEach((share, i) => {
-      write(quote.tokens[first + i], x + share * unit / 2, h - 116, 54, { align: "center", room: share * unit - 20, color: i > 0 && i < 5 && color("digit value", first + i) === RED ? RED : WHITE });
-      spots.token[first + i] = [x + share * unit / 2, h - 158];
-      x += share * unit;
-    });
-  });
-  const simple = (p, lines) => pane(p, (write, w, h) => lines.forEach(([text, y, size, tone = WHITE, alpha = 1]) => write(text, w / 2, h * y, size, { align: "center", color: tone, alpha, room: w - 120 })));
-  simple(scene.plates[1], [
-    ["Price", 0.13, 34, MINT, 0.75], [money(v("found price", first) / 100), 0.27, 104, color("found price", first)],
-    ["Term", 0.46, 34, MINT, 0.75], [`${months(v("found months", first + 6))} at ${plain(v("found term keep %", first + 6))}%`, 0.58, 72, [color("found months", first + 6), color("found term keep %", first + 6)].includes(RED) ? RED : WHITE],
-    ["Digits by place", 0.76, 34, MINT, 0.75], [[1, 2, 3, 4].map((d) => plain(v("digit value", first + d))).join(" + "), 0.87, 60, [1, 2, 3, 4].some((d) => color("digit value", first + d) === RED) ? RED : WHITE],
+  }
+  // Each line of a plate has its text, height, size and colour, and the part of the story it belongs to.
+  const simple = (lines) => pane(scene.plates[n], (write, w, h) => lines.forEach(([text, y, size, part, tone = WHITE, alpha = 1]) => write(text, w / 2, h * y, size, { align: "center", color: tone, alpha: alpha * look.part(part), room: w - 120 })));
+  if (n === 1) return simple([
+    ["Monthly price", 0.13, 38, 0, MINT, 0.75], [money(v("found price", first) / 100), 0.27, 104, 0, color("found price", first)],
+    ["Contract", 0.46, 38, 1, MINT, 0.75], [`${months(v("found months", first + 6))} at ${plain(v("found term keep %", first + 6))}%`, 0.58, 72, 1, [color("found months", first + 6), color("found term keep %", first + 6)].includes(RED) ? RED : WHITE],
+    ["Digits by place", 0.76, 38, 2, MINT, 0.75], [[1, 2, 3, 4].map((d) => plain(v("digit value", first + d))).join(" + "), 0.87, 60, 2, [1, 2, 3, 4].some((d) => color("digit value", first + d) === RED) ? RED : WHITE],
   ]);
-  simple(scene.plates[2], [
-    ["Price × seats", 0.15, 34, MINT, 0.75], [`${money(v("quote price") / 100)} × ${plain(v("quantity"))}`, 0.36, 78, [color("quote price"), color("quantity")].includes(RED) ? RED : WHITE],
-    [money(v("price × quantity") / 100), 0.63, 118, color("price × quantity")], ["a month, before discounts", 0.83, 38, WHITE, 0.7],
+  if (n === 2) return simple([
+    ["Price × seats", 0.15, 38, 0, MINT, 0.75], [`${money(v("quote price") / 100)} × ${plain(v("quantity"))}`, 0.36, 78, 0, [color("quote price"), color("quantity")].includes(RED) ? RED : WHITE],
+    [money(v("price × quantity") / 100), 0.63, 118, 1, color("price × quantity")], ["a month, before discounts", 0.83, 42, 1, WHITE, 0.7],
   ]);
-  simple(scene.plates[3], [
-    ["Volume tier", 0.15, 34, MINT, 0.75], [`${plain(v("found tier keep %"))}% of the price`, 0.35, 78, color("found tier keep %")],
-    [months(v("all factors") / 10000), 0.63, 112, color("all factors")], ["at full price", 0.83, 38, WHITE, 0.7],
+  if (n === 3) return simple([
+    ["Volume discount", 0.15, 38, 0, MINT, 0.75], [`${plain(v("found tier keep %"))}% of the price`, 0.35, 78, 0, color("found tier keep %")],
+    [months(v("all factors") / 10000), 0.63, 112, 1, color("all factors")], ["at full price", 0.83, 42, 1, WHITE, 0.7],
   ]);
-  simple(scene.plates[4], [["Total", 0.18, 34, MINT, 0.75], [total(quote.output), 0.48, 128, quote.right ? WHITE : RED], [name(), 0.8, 42, WHITE, 0.75]]);
+  simple([["Total", 0.18, 38, 0, MINT, 0.75], [total(quote.output), 0.48, 128, 0, quote.right ? WHITE : RED], [name(), 0.8, 46, 0, WHITE, 0.75]]);
 }
 function drawLabels() {
   const p = scene.labels, { ink, art } = p, { field } = scene, unit = art.width / p.w;
@@ -286,22 +298,29 @@ const point = ({ product, seats, term }) => scene.spot(product * sheet.terms.len
 
 /** Without 3D, each step is a flat picture. */
 function flatPicture() {
-  const canvas = $("film"), plate = scene.plates[stage], show = Boolean(plate) && (mode === "quote" || mode === "break" || mode === "prices");
-  canvas.hidden = !show && mode !== "learn";
-  if (!show) return;
-  const { width, height } = placeFilm(), s = Math.min(width / plate.art.width, height / plate.art.height), dense = Math.min(devicePixelRatio || 1, 2);
+  const canvas = $("film"), list = mode === "learn" ? filmView() : (mode === "break" || mode === "prices") && stage < 5 ? [stage] : [];
+  canvas.hidden = !list.length;
+  if (!list.length) return;
+  const { width, height } = placeFilm(), dense = Math.min(devicePixelRatio || 1, 2), cell = width * dense / list.length;
   [canvas.width, canvas.height] = [width * dense, height * dense];
-  const [w, h] = [plate.art.width * s * dense, plate.art.height * s * dense];
-  canvas.getContext("2d").drawImage(plate.art, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+  list.map((n) => scene.plates[n].art).forEach((art, i) => {
+    const s = Math.min((cell - 12) / art.width, canvas.height / art.height), [w, h] = [art.width * s, art.height * s];
+    canvas.getContext("2d").drawImage(art, cell * (i + 0.5) - w / 2, (canvas.height - h) / 2, w, h);
+  });
+}
+/** The part of the window, in pixels, that no text or panel covers. */
+function openRoom() {
+  const narrow = innerWidth <= 820, side = document.body.classList.contains("side");
+  const foot = $("foot").getBoundingClientRect(), pad = narrow && side ? 0 : parseFloat(getComputedStyle($("foot")).paddingTop);
+  return { left: narrow ? 8 : 32, right: innerWidth - (side && !narrow ? 408 : narrow ? 8 : 32), top: document.querySelector("header").offsetHeight + 4, bottom: foot.top + pad - 8 };
 }
 function pose(step) {
   if (scene.flat) return flatPicture();
-  const narrow = innerWidth <= 820, side = document.body.classList.contains("side"), { field, plates } = scene;
-  const foot = $("foot").getBoundingClientRect(), pad = narrow && side ? 0 : parseFloat(getComputedStyle($("foot")).paddingTop);
-  const room = { left: narrow ? 8 : 32, right: innerWidth - (side && !narrow ? 408 : narrow ? 8 : 32), top: document.querySelector("header").offsetHeight + 4, bottom: foot.top + pad - 8 };
-  if (mode === "learn" || mode === "deal") return scene.look({ target: [9, 0, -15], fit: [16, 9], yaw: 0.35, pitch: 0.1, room: { left: 0, right: innerWidth, top: 0, bottom: innerHeight }, wall: 0.16 });
+  const narrow = innerWidth <= 820, { field, plates } = scene;
+  if (mode === "learn") return filmCamera();
+  const room = openRoom();
+  if (mode === "deal") return scene.look({ target: [9, 0, -15], fit: [16, 9], yaw: 0.35, pitch: 0.1, room: { left: 0, right: innerWidth, top: 0, bottom: innerHeight }, wall: 0.16 });
   if (step === 5) return scene.look({ target: [9 - 0.9, 0.05, -15], fit: [field.w + 3.6, field.h + 1.5], room, wall: 1 });
-  if (mode === "learn") return;
   const p = plates[step], view = narrow || step === 4 ? { x: p.x, fit: [4.3, 2.9] } : step === 1 ? { x: 2.55, fit: [11.4, 3.7] } : { x: p.x - 1.9, fit: [8.6, 3] };
   if (step === 0) Object.assign(view, { x: 0, fit: [5.9, 3.9] });
   scene.look({ target: [view.x, 0, p.z], fit: view.fit, yaw: step === 0 ? 0.3 : 0.24, pitch: 0.03, room, wall: 0.55 });
@@ -310,7 +329,7 @@ function go(step, travelling) {
   clearTimeout(timer);
   stage = step;
   [...$("stages").children].forEach((b, i) => i === step ? b.setAttribute("aria-current", "step") : b.removeAttribute("aria-current"));
-  scene.plates.forEach((p, i) => { p.goal = step === 5 ? 0 : i === step ? 1 : i < step ? 0.4 : 0.06; });
+  scene.plates.forEach((p, i) => { p.goal = step === 5 || i > 4 ? 0 : i === step ? 1 : i < step ? 0.4 : 0.06; });
   if (mode === "learn" || mode === "deal") scene.setBeams([]);
   else if (mode !== "repair") {
     say(...words(), step === 4 && !quote.right);
@@ -534,7 +553,7 @@ function tryRepair(label) {
 function setMode(next) {
   // Leaving the game puts the weight back first, so the other tabs can't give away the answer.
   if (mode === "repair") { game = null; job++; useChanges([]); scene.setBeams([]); }
-  if (mode === "learn") playFilm(false);
+  if (mode === "learn") { playFilm(false); if (next !== "learn") { job++; drawPlates(); } }
   const wasBroken = changes.length > 0;
   mode = next;
   for (const b of $("modes").children) b.setAttribute("aria-pressed", String(b.dataset.mode === next));
@@ -544,19 +563,19 @@ function setMode(next) {
   document.body.classList.toggle("game", next === "repair");
   document.querySelector(`[data-mode=${next}]`).scrollIntoView({ block: "nearest", inline: "center" });
   $("deal").hidden = next !== "deal"; $("foot").hidden = next === "deal";
-  $("film").hidden = $("player").hidden = next !== "learn";
+  $("film").hidden = !scene.flat || next !== "learn"; $("player").hidden = next !== "learn";
   if (next !== "learn") $("knob").hidden = true;
-  $("stages").hidden = next !== "quote" && next !== "break";
+  $("stages").hidden = next !== "break";
   $("ask").hidden = next === "prices";
-  $("send").textContent = next === "repair" ? "Ask (1 point)" : next === "learn" ? "Use this quote" : "Get the quote";
+  $("send").textContent = next === "repair" ? "Ask (1 point)" : next === "learn" ? "Use this order" : "Get the quote";
   if (next === "repair") return startGame(false);
   if (wasBroken && next !== "break") { useChanges([]); restoreField(); }
   if (next === "deal") { restoreField(); go(5); return show(); }
-  if (next === "learn") { go(5); openFilm(); fitFilm(); if (still) stepFilm(0); else playFilm(true); return; }
+  if (next === "learn") { restoreField(); openFilm(); if (still) stepFilm(0); else playFilm(true); return; }
   if (next === "break") { for (const b of $("presets").children) b.setAttribute("aria-pressed", "false"); return measure(); }
-  if (next === "quote") restoreField();
+  restoreField();
   go(0);
-  if (next === "prices") say("The prices are the model", "Change the sheet and every weight is calculated again.");
+  say("The prices are the model", "Change the sheet and every weight is calculated again.");
 }
 /** Unbroken weights were proved right for this sheet by the tests, so the wall can fill without a new check. */
 function restoreField() { job++; scene.field.states.fill(0); allTiles().forEach((t) => scene.show(t)); scene.sendStates(); }
@@ -582,7 +601,7 @@ const rebuild = () => {
 $("rebuild").onclick = rebuild;
 $("sample").onclick = () => { $("csv").value = SAMPLE; rebuild(); };
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && (mode === "break" || mode === "repair" || mode === "prices") && !e.target.closest("dialog")) return setMode("quote");
+  if (e.key === "Escape" && (mode === "break" || mode === "repair" || mode === "prices") && !e.target.closest("dialog")) return setMode("learn");
   if (mode === "learn" && !e.target.closest("input, select, textarea, button, dialog")) {
     if (e.key === " ") { e.preventDefault(); playFilm(!film.playing); }
     if (e.key === "ArrowRight") stepFilm(1);
@@ -593,7 +612,7 @@ addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft" && stage > 0) go(stage - 1);
 });
 let resized;
-addEventListener("resize", () => { clearTimeout(resized); resized = setTimeout(() => { pose(stage); fitFilm(); }, 120); });
+addEventListener("resize", () => { clearTimeout(resized); resized = setTimeout(() => { pose(stage); }, 120); });
 /** Places the flat picture between the menu and the words, clear of any panel. */
 function placeFilm() {
   const top = document.querySelector("header").offsetHeight + 4, bottom = $("foot").getBoundingClientRect().top - 4, narrow = innerWidth <= 820;
@@ -602,12 +621,6 @@ function placeFilm() {
   Object.assign($("film").style, { left: `${side}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
   return { width, height };
 }
-function fitFilm() {
-  if (mode !== "learn") return;
-  placeFilm();
-  drawFilm();
-}
-
 setUpFilm();
 load(SAMPLE);
 restoreField();

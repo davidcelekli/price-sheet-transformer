@@ -2,18 +2,19 @@
 
 A small transformer that fills in an order form, and shows where every amount came from. Its weights are calculated from the price list, not trained.
 
-![An order form between its rate card and its totals. Light runs from the software seat price and its discounts, through one line, to the total contract value.](docs/order-form.png)
+![An order form for an invented group of hospitals: who is selling, who is buying and what, then the rate card, the order lines and the totals. Light runs from the software seat price and its discounts, through one line, to the total contract value.](docs/order-form.png)
 
 **[Try it in your browser](https://davidcelekli.github.io/price-sheet-transformer/)**
 
 The page is one file and sends your prices and deals nowhere. You can also download `index.html` and open it offline.
 
-- **Order form:** choose any amount and follow it back to the prices, discounts and terms the model read. Change a price and you change one weight.
-- **Step inside:** follow one quote through the model in 3D.
-- **How it works:** a four-minute interactive film on attention, heads and weights, told with a quote.
+- **How it works:** a film of under three minutes, inside the model in 3D. It follows one company's order from the variables to the total, and explains tokens, attention heads, layers and weights in plain words. It has subtitles, and you can pause it, change the order or change a weight.
+- **Order form:** pick an example client, change the deal, and give any monthly line a yearly price increase. Choose any amount and follow it back to the prices, discounts and terms the model read. Change a price and you change one weight.
 - **Break it:** change a weight and see which quotes go wrong.
-- **Repair game:** one weight is wrong. Find it from the quotes it spoils. There is a new puzzle every day.
 - **Prices:** use your own price sheet. It stays in the page.
+- **Repair game:** one weight is wrong. Find it from the quotes it spoils. There is a new puzzle every day.
+
+![A scene from the film. The word 3-year in the order is linked to the 3-year row of the price sheet, and on to a pane that reads 36 months at 85%.](docs/how-it-works.png)
 
 This is a teaching tool. For real quotes, an ordinary formula is simpler and faster.
 
@@ -23,11 +24,11 @@ This is a teaching tool. For real quotes, an ordinary formula is simpler and fas
 |---|---|---|
 | Prices | Seats, with volume tiers and terms | Seats, platform fee, usage, credits, hardware, services, one-time fees |
 | Answers | The total | Up to 8 lines, contract value, annual and monthly recurring, due at signing, invoices for 3 years |
-| Size | 4 blocks, 4 heads | 6 blocks, 7 heads |
-| Weights that aren't zero | 208 of 4,212 | 682 of 24,648 |
+| Size | 4 blocks, 4 heads | 6 blocks, 8 heads |
+| Weights that aren't zero | 208 of 4,212 | 825 of 39,474 |
 | Checked against an ordinary calculator | All 149,985 quotes in the sample sheet | A sample, because there are too many deals to check them all |
 
-For the order form, the tests check every item at every quantity from 1 to 9,999 for each contract length, at one extra discount, up to the size limit. That is 186,230 lines. They also check 4,000 made-up deals. No amount was wrong. The page can check 1,000 more at a time.
+For the order form, the tests check every item at every quantity from 1 to 9,999 for each contract length, at one extra discount, up to the size limit. The yearly increase changes with the quantity. That is 185,771 lines. They also check 4,000 made-up deals. No amount was wrong. The page can check 1,000 more at a time.
 
 ## Use it
 
@@ -89,19 +90,20 @@ It reads the rate card, then the deal terms, then the lines, then the words of t
 | Block | Attention | Feed-forward layer |
 |---|---|---|
 | 1 | Finds each item's row. Finds the term's row. | Multiplies each digit by its place |
-| 2 | Each `=` collects its line's item, its digits and the deal terms | Price × quantity. Term × extra discount. Months to count. |
-| 3 | Finds the volume tier | Splits recurring from one-time |
+| 2 | Each `=` collects its line's item, its digits, its yearly increase and the deal terms | Price × quantity. Term × extra discount. Months and increases to count. |
+| 3 | Finds the volume tier | Splits recurring from one-time. Discounts × yearly increase. |
 | 4 and 5 | None | Applies the volume, term and extra discounts |
-| 6 | One head reads all eight lines at once and adds them up | Multiplies by the months each summary word counts |
+| 6 | One head reads all eight lines at once and adds them up | Multiplies by the months and increases each summary word counts |
 
 - **Adding up:** the last head gives each of the eight lines a share of exactly 1/8, then multiplies by 8.
 - **Years:** the months that fall in a year come from two units, `ReLU(months − start)` minus `ReLU(months − start − 12)`.
-- **Limit:** amounts are whole hundred-millionths of a dollar. A deal over about $90 million is refused, because 64-bit numbers could no longer hold it exactly.
+- **Yearly increases:** each one is applied to the year before, so 5% a year makes year 3 cost 1.05 × 1.05 times year 1. That needs more decimal places than one 64-bit number holds, so the model answers with three numbers: the amount before increases, the increases, and the increases on increases. Each is a whole number, and they are put together after the model.
+- **Limit:** a deal is refused when one of its three numbers passes 2^53, because it could no longer be held exactly. That is about $90 million, or less with steep yearly increases.
 - **Rules:** the term and extra discounts apply to recurring charges only. One-time charges fall due at signing. Totals are added before rounding, so they can differ by a cent from the rounded lines.
 
 ## What is left out
 
-Both are decoder-only transformers with a causal mask and residual connections. They leave out layer norm, and they answer with a number, not text. Rounding to cents happens after the model.
+Both are decoder-only transformers with a causal mask and residual connections. They leave out layer norm, and they answer with numbers, not text. Rounding to cents happens after the model.
 
 ## Code
 

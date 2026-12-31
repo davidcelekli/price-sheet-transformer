@@ -72,6 +72,8 @@ function createScene(canvas, still) {
   const plates = [
     plate(0, 0, 0.16, 5.4, 3.5, 1620),
     ...[1, 2, 3, 4].map((i) => plate(1.6 + i * 4.3, -0.5 * i, 0.16, 3.6, 2.5, 1080)),
+    // The film also uses two plates before the model and six after it.
+    ...[-9.3, -5, 24.4, 28.7, 34.2, 38.5, 44, 48.3].map((x) => plate(x, x < 0 ? 0.3 : -2.4, 0.16, 3.6, 2.5, 1080)),
   ];
   let labels = null;
   const field = { products: 1, terms: 1, count: 0, corner: [0, 0], shown: new Float32Array(40).fill(1e9), states: new Uint8Array(0) };
@@ -112,9 +114,10 @@ function createScene(canvas, still) {
 
   // Camera. A pose names what must fit in view; the distance follows from the window's shape.
   const camera = { x: 0, y: 0, z: 0, d: 9, yaw: 0.2, pitch: 0.05, ox: 0, oy: 0 };
-  let goal = { ...camera }, beams = [], beamStart = 0, first = true, dim = 0.6, dimGoal = 0.6;
+  let goal = { ...camera }, beams = [], beamStart = 0, beamClock = null, first = true, dim = 0.6, dimGoal = 0.6, pace = 2.7;
   const pointer = { x: 0, y: 0, gx: 0, gy: 0 };
-  function look({ target, fit, yaw = 0, pitch = 0, room, wall = 0.6 }) {
+  function look({ target, fit, yaw = 0, pitch = 0, room, wall = 0.6, speed = 2.7 }) {
+    pace = speed;
     // room is the part of the window, in pixels, that no text or panel covers.
     const shape = canvas.clientWidth / canvas.clientHeight, half = Math.tan(FOV / 2);
     const wide = (room.right - room.left) / canvas.clientWidth, tall = Math.max(0.12, (room.bottom - room.top) / canvas.clientHeight);
@@ -142,13 +145,13 @@ function createScene(canvas, still) {
       [right[0], up[0], back[0], 0, right[1], up[1], back[1], 0, right[2], up[2], back[2], 0, dot(right), dot(up), dot(back), 1]);
   }
 
-  /** Each beam: path(t) gives a point, with a strength, a delay in seconds, a width and a colour. */
-  function setBeams(list) { beams = list; beamStart = performance.now() / 1000; wake(); }
+  /** Each beam: path(t) gives a point, with a strength, a delay in seconds, a width and a colour. The film passes its own clock, so its beams can be paused and dragged. */
+  function setBeams(list, clock = null) { beams = list; beamClock = clock; beamStart = performance.now() / 1000; wake(); }
   const SEGMENTS = 44, FLOATS = 10;
   function drawBeams(view, now) {
     const out = [];
     for (const b of beams) {
-      const grown = still ? 1 : Math.min(1, Math.max(0, (now - beamStart - (b.delay ?? 0)) / 0.8));
+      const grown = still ? 1 : Math.min(1, Math.max(0, ((beamClock ? beamClock() : now - beamStart) - (b.delay ?? 0)) / 0.8));
       if (!grown) continue;
       const end = 1 - (1 - grown) ** 3, line = [];
       for (let i = 0; i <= SEGMENTS; i++) {
@@ -202,7 +205,7 @@ function createScene(canvas, still) {
     last = time;
     const [w, h] = [Math.round(canvas.clientWidth * ratio), Math.round(canvas.clientHeight * ratio)];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    const ease = still ? 1 : 1 - Math.exp(-step * 2.7), quick = still ? 1 : 1 - Math.exp(-step * 5);
+    const ease = still ? 1 : 1 - Math.exp(-step * pace), quick = still ? 1 : 1 - Math.exp(-step * 5);
     let moving = 0;
     for (const key in goal) { const gap = goal[key] - camera[key]; camera[key] += gap * ease; moving += Math.abs(gap); }
     pointer.x += (pointer.gx - pointer.x) * quick; pointer.y += (pointer.gy - pointer.y) * quick;
@@ -214,7 +217,7 @@ function createScene(canvas, still) {
     gl.clearColor(0.016, 0.043, 0.037, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
-    if (field.count) {
+    if (field.count && dim > 0.02) {
       gl.useProgram(dots.id);
       gl.uniformMatrix4fv(dots.view, false, view);
       gl.uniform1f(dots.terms, field.terms);

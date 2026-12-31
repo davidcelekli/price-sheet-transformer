@@ -3,38 +3,59 @@
  * Each path follows the model's own attention, leaving out reads that add nothing to the chosen amount.
  */
 const desk = startEngine(WASM);
-const DEALS = {
-  Enterprise: { term: 2, discount: 10, billing: 1, lines: [[0, 1], [1, 1250], [2, 4000], [3, 20], [4, 75], [5, 120], [6, 1]] },
-  Software: { term: 0, discount: 0, billing: 2, lines: [[1, 120], [6, 1]] },
-  "API credits": { term: 1, discount: 5, billing: 1, lines: [[0, 1], [2, 6000], [3, 60]] },
-  Hardware: { term: 2, discount: 0, billing: 0, lines: [[4, 220], [1, 220], [5, 40]] },
-};
+/** An invented seller and its invented clients. Each line is an item, a quantity and a yearly price increase. */
+const SELLER = { name: "Fernhollow Systems", about: "Staff scheduling software, tablets and setup." };
+const CLIENTS = [
+  { kind: "Hospitals", name: "Marlow Vale Hospitals", about: "A group of 14 hospitals that wants every ward on one schedule.", deal: { term: 2, discount: 10, billing: 1, lines: [[0, 1, 3], [1, 1250, 5], [2, 4000, 0], [3, 20, 0], [4, 75, 0], [5, 120, 0], [6, 1, 0]] } },
+  { kind: "Dentists", name: "Pell Street Dental", about: "Nine dental practices replacing a shared spreadsheet.", deal: { term: 0, discount: 0, billing: 2, lines: [[1, 120, 0], [6, 1, 0]] } },
+  { kind: "Travel site", name: "Quillfeather Travel", about: "A booking site whose own app reads the schedules through the API.", deal: { term: 1, discount: 5, billing: 1, lines: [[0, 1, 4], [2, 6000, 7], [3, 60, 0]] } },
+  { kind: "Grocers", name: "Stonecrop Grocers", about: "A chain of 44 grocery stores putting five tablets in each one.", deal: { term: 2, discount: 0, billing: 0, lines: [[4, 220, 0], [1, 220, 4], [5, 40, 0]] } },
+];
+/** What the client is buying, in words. The items are in the order of the rate card. */
+const BUYING = [
+  (n) => n === 1 ? "the platform" : `${plain(n)} platforms`,
+  (n) => `${plain(n)} software seat${n === 1 ? "" : "s"}`,
+  (n) => `${plain(n * 1000)} API calls a month`,
+  (n) => `${plain(n)} pack${n === 1 ? "" : "s"} of prepaid credits`,
+  (n) => `${plain(n)} tablet${n === 1 ? "" : "s"}`,
+  (n) => `${plain(n)} hour${n === 1 ? "" : "s"} of services`,
+  (n) => n === 1 ? "onboarding" : `${plain(n)} rounds of onboarding`,
+];
 const MOST_LINES = 8;
-let card, deal, form, chosen = { line: 1 }, asksDone = 0, writing = 0, drawn = [];
-const amount = (x) => money(Math.floor(x / 1e6 + 0.5) / 100);
-const spotFor = () => { const rows = 1 + card.items.length + card.terms.length + card.tiers.length; return { rows, line: (i) => rows + 4 + i * 6 }; };
-const of = (token, key) => form.state[token][key] ?? 0;
+let card, deal, client = 0, form, chosen = { line: 1 }, asksDone = 0, writing = 0, drawn = [];
+/** Amounts are BigInts, in millionths of a millionth of a dollar, so the page adds nothing up inexactly. */
+const amount = (x) => money(Number((x + 5000000000n) / 10000000000n) / 100);
+const spotFor = () => { const rows = 1 + card.items.length + card.terms.length + card.tiers.length; return { rows, line: (i) => rows + 4 + i * 7 }; };
+const of = (token, key) => form.state[token][key] ?? 0, whole = (token, key) => BigInt(of(token, key));
 const readsOf = (token, head) => form.reads.filter(([t, h]) => t === token && card.heads[h] === head).map((r) => r[2]);
 
-/** What each summary amount takes from one line: its monthly charge times some months, plus its one-time charge. */
-const share = (sum, i) => { const s = form.answers[MOST_LINES + sum].token, l = form.answers[i].token; return of(l, "line monthly") * of(s, "months counted") + of(l, "line one-time") * of(s, "one-time counted"); };
+/** One line's monthly charge in year 1, 2 or 3, put together from the three numbers the model holds for it. */
+const monthlyIn = (i, year) => { const t = form.answers[i].token; return whole(t, "line monthly") * 10000n + BigInt(year - 1) * whole(t, "line increase") * 100n + (year === 3 ? whole(t, "line increase on increase") : 0n); };
+/** What each summary amount takes from one line: its monthly charge times some months, its one-time charge, and its increases. */
+const share = (sum, i) => {
+  const s = form.answers[MOST_LINES + sum].token, l = form.answers[i].token;
+  return (whole(l, "line monthly") * whole(s, "months counted") + whole(l, "line one-time") * whole(s, "one-time counted")) * 10000n
+    + 12n * (whole(l, "line increase") * whole(s, "increases counted") * 100n + whole(l, "line increase on increase") * whole(s, "increases on increases counted"));
+};
+const rises = (i) => card.items[deal.lines[i][0]].recurring && deal.term > 0 && deal.lines[i][2] > 0;
 
-/** A new deal opens on its largest line, because one path is easier to follow than all of them. Narrow pages show the totals first, so they open on the total. */
-const largest = () => (innerWidth <= 1080 ? { sum: 3 } : { line: deal.lines.reduce((best, _, i) => (form.answers[i].output > form.answers[best].output ? i : best), 0) });
+/** A new deal opens on its largest line, because one path is easier to follow than all of them. */
+const largest = () => ({ line: deal.lines.reduce((best, _, i) => (form.answers[i].output > form.answers[best].output ? i : best), 0) });
 
 function runDeal() {
-  form = desk(`deal ${deal.term} ${deal.discount} ${deal.billing} ${deal.lines.map(([i, q]) => `${i}:${q}`).join(" ")}`.trimEnd());
+  form = desk(`deal ${deal.term} ${deal.discount} ${deal.billing} ${deal.lines.map((l) => l.join(":")).join(" ")}`.trimEnd());
+  for (const a of form.answers) a.output = BigInt(a.output);
 }
-/** The deal lives in the address, so a link opens the same one. Nothing is sent anywhere. */
+/** The deal lives in the address, so a link opens the same one. Nothing is sent anywhere. Older links have no client and no increases. */
 function toLink() {
   const prices = card.items.flatMap((x, i) => x.cents === card.items[i].first ? [] : [`${i}x${x.cents}`]);
-  return `#deal=${[deal.term, deal.discount, deal.billing].join(".")}-${deal.lines.map((l) => l.join("x")).join(".")}${prices.length ? `-${prices.join(".")}` : ""}`;
+  return `#deal=${[deal.term, deal.discount, deal.billing, client].join(".")}-${deal.lines.map(([i, q, up]) => up ? `${i}x${q}x${up}` : `${i}x${q}`).join(".")}${prices.length ? `-${prices.join(".")}` : ""}`;
 }
 function fromLink(hash) {
-  const found = /^#deal=(\d)\.(\d\d?)\.(\d)-((?:\d+x\d+(?:\.|(?=-|$)))*)(?:-([\dx.]+))?$/.exec(hash);
+  const found = /^#deal=(\d)\.(\d\d?)\.(\d)(?:\.(\d))?-((?:\d+x\d+(?:x\d+)?(?:\.|(?=-|$)))*)(?:-([\dx.]+))?$/.exec(hash);
   if (!found) return null;
   const pairs = (text) => (text ?? "").split(".").filter(Boolean).map((p) => p.split("x").map(Number));
-  return { deal: { term: +found[1], discount: +found[2], billing: +found[3], lines: pairs(found[4]) }, prices: pairs(found[5]) };
+  return { deal: { term: +found[1], discount: +found[2], billing: +found[3], lines: pairs(found[5]).map(([i, q, up = 0]) => [i, q, up]) }, client: CLIENTS[found[4]] ? +found[4] : 0, prices: pairs(found[6]) };
 }
 const remembered = () => { try { history.replaceState(null, "", toLink()); } catch { /* Some viewers don't allow this. The deal still works. */ } };
 
@@ -44,15 +65,14 @@ function buildDesk() {
   card = desk("deal-card");
   card.items.forEach((x) => { x.first = x.cents; });
   const linked = fromLink(location.hash);
-  deal = structuredClone(DEALS.Enterprise);
+  deal = structuredClone(CLIENTS[0].deal);
   if (linked) {
     const before = deal;
-    try { for (const [i, cents] of linked.prices) { desk(`deal-price ${i} ${cents}`); card.items[i].cents = cents; } deal = linked.deal; runDeal(); }
+    try { for (const [i, cents] of linked.prices) { desk(`deal-price ${i} ${cents}`); card.items[i].cents = cents; } deal = linked.deal; runDeal(); client = linked.client; }
     catch { deal = before; }
   }
   runDeal();
   chosen = deal.lines.length ? largest() : { sum: 3 };
-  $("tiny").textContent = plain(card.used);
   $("rates").replaceChildren(
     ...card.items.map((x, i) => {
       const row = el("div", "rate"), label = el("button", "", x.name), input = el("input");
@@ -64,23 +84,27 @@ function buildDesk() {
       row.append(label, el("span", "", x.recurring ? "a month" : "once"), input);
       return row;
     }),
-    el("h3", "", "Contract length"), el("p", "", "Monthly charges only"), ...card.terms.map((t, i) => { const row = el("div", "rate"); row.id = `term-${i}`; row.append(el("span", "", t.name), el("b", "", `${t.off}% off`)); return row; }),
-    el("h3", "", "Volume"), el("p", "", "Seats, usage, credits and hardware"), ...card.tiers.map((t, i) => { const row = el("div", "rate"); row.id = `tier-${i}`; row.append(el("span", "", `${plain(t.from)} or more`), el("b", "", `${t.off}% off`)); return row; }),
+    el("h3", "", "Contract length discount"), el("p", "", "Monthly charges only"), ...card.terms.map((t, i) => { const row = el("div", "rate"); row.id = `term-${i}`; row.append(el("span", "", t.name), el("b", "", `${t.off}% off`)); return row; }),
+    el("h3", "", "Volume discount"), el("p", "", "Seats, usage, credits and hardware"), ...card.tiers.map((t, i) => { const row = el("div", "rate"); row.id = `tier-${i}`; row.append(el("span", "", `${plain(t.from)} or more`), el("b", "", `${t.off}% off`)); return row; }),
   );
   $("deal-term").replaceChildren(...card.terms.map((t, i) => option(t.name, i)));
   $("deal-billing").replaceChildren(...card.billing.map((b, i) => option(b.name, i)));
   $("deal-term").onchange = (e) => change({ term: +e.target.value });
   $("deal-billing").onchange = (e) => change({ billing: +e.target.value });
   $("deal-discount").oninput = (e) => change({ discount: +e.target.value });
-  $("starts").replaceChildren(...Object.keys(DEALS).map((key) => { const b = el("button", "", key); b.onclick = () => { restorePrices(); deal = structuredClone(DEALS[key]); drawLines(); runDeal(); chosen = largest(); refresh(true); }; return b; }));
+  $("seller").textContent = SELLER.name; $("seller-about").textContent = SELLER.about;
+  $("starts").replaceChildren(...CLIENTS.map((c, n) => { const b = el("button", "", c.kind); b.onclick = () => { restorePrices(); client = n; deal = structuredClone(c.deal); drawLines(); runDeal(); chosen = largest(); refresh(true); }; return b; }));
+  // The rate card can be folded away on narrow pages and is always open on wide ones.
+  const narrow = matchMedia("(max-width: 1080px)"), fold = () => { $("rate-card").open = !narrow.matches; };
+  narrow.addEventListener("change", fold); fold();
   $("add-line").onclick = () => {
     const unused = card.items.findIndex((_, i) => !deal.lines.some(([item]) => item === i));
-    deal.lines.push([Math.max(unused, 0), 1]); drawLines(); refresh();
+    deal.lines.push([Math.max(unused, 0), 1, 0]); drawLines(); refresh();
     $("lines").lastElementChild.querySelector("select").focus();
   };
   const order = [3, 2, 1, 0, 4, 5, 6, 7];
   $("sums").replaceChildren(...order.map((k) => {
-    const b = el("button", k === 3 ? "sum big" : k > 4 ? "sum year" : "sum"), names = ["One-time charges", "Monthly recurring", "Annual recurring", "Total contract value", "Due at signing", "Invoiced in year 1", "Invoiced in year 2", "Invoiced in year 3"];
+    const b = el("button", k === 3 ? "sum big" : k > 4 ? "sum year" : "sum"), names = ["One-time charges", "Monthly, year 1", "Annual, year 1", "Total contract value", "Due at signing", "Invoiced in year 1", "Invoiced in year 2", "Invoiced in year 3"];
     b.id = `sum-${k}`; b.append(el("span", "", names[k]), el("b"), el("i")); b.onclick = () => choose({ sum: k });
     return b;
   }));
@@ -119,7 +143,7 @@ function changePrice(i, input) {
 
 function drawLines() {
   $("lines").replaceChildren(...deal.lines.map(([item, quantity], i) => {
-    const row = el("div", "line"), pick = el("select"), count = el("input"), total = el("button", "amount"), remove = el("button", "remove", "×");
+    const row = el("div", "line"), pick = el("select"), count = el("input"), raise = el("select"), total = el("button", "amount"), remove = el("button", "remove", "×");
     row.id = `line-${i}`;
     pick.append(...card.items.map((x, n) => option(x.name, n))); pick.value = item;
     pick.setAttribute("aria-label", `Line ${i + 1}: item`);
@@ -133,10 +157,14 @@ function drawLines() {
       refresh(false, null, () => { deal.lines[i][1] = before; count.value = plain(before); });
     };
     count.onkeydown = (e) => { if (e.key === "Enter") count.blur(); };
+    raise.append(...Array.from({ length: card.increase + 1 }, (_, n) => option(n ? `+${n}%` : "None", n)));
+    raise.setAttribute("aria-label", `Line ${i + 1}: yearly price increase`);
+    raise.onchange = () => { const before = deal.lines[i][2]; deal.lines[i][2] = +raise.value; chosen = { line: i }; refresh(false, null, () => { deal.lines[i][2] = before; }); };
     total.onclick = () => choose({ line: i });
     remove.setAttribute("aria-label", `Remove line ${i + 1}`);
     remove.onclick = () => { deal.lines.splice(i, 1); if (chosen.line !== undefined) chosen = { sum: 3 }; drawLines(); refresh(); ($("lines").querySelectorAll(".remove")[Math.min(i, deal.lines.length - 1)] ?? $("add-line")).focus(); };
-    row.append(pick, count, el("span", "unit"), el("span", "volume"), el("span", "charge"), total, remove);
+    const cell = (name, label, ...inside) => { const box = el("div", `cell ${name}`), small = el("small", "", label); small.setAttribute("aria-hidden", true); box.append(small, ...inside); return box; };
+    row.append(cell("what", "Item", pick), cell("many", "Quantity", count), cell("up", "Yearly increase", raise, el("span", "never", "–")), cell("month", "Monthly, year 1", el("span", "charge")), cell("value", "Line total", total), remove, el("span", "detail"));
     return row;
   }));
   $("add-line").disabled = deal.lines.length >= MOST_LINES;
@@ -152,25 +180,41 @@ function refresh(fresh, before, undo) {
   if (chosen.line >= deal.lines.length) chosen = { sum: 3 };
   show(fresh); remembered();
 }
+/** Says who is selling, who is buying and what, from the deal as it stands. */
+function introduce() {
+  const c = CLIENTS[client], totals = new Map();
+  for (const [item, quantity] of deal.lines) totals.set(item, (totals.get(item) ?? 0) + quantity);
+  const things = [...totals].sort((a, b) => a[0] - b[0]).map(([item, n]) => BUYING[item](n)), last = things.pop();
+  const all = things.length ? `${things.join(", ")} and ${last}` : last;
+  $("client-title").textContent = $("client").textContent = c.name; $("client-about").textContent = c.about;
+  $("buying").textContent = last ? `A ${card.terms[deal.term].name.replace(" years", "-year").replace(" year", "-year")} contract, billed ${card.billing[deal.billing].name.toLowerCase()}` : "Nothing yet";
+  $("buying-about").textContent = last ? `${all[0].toUpperCase()}${all.slice(1)}.` : "Add a line to the order form to start.";
+  [...$("starts").children].forEach((b, n) => b.setAttribute("aria-pressed", n === client));
+}
 /** Puts the model's answers on the form. A new deal is filled in from the top, in the order the model reads it. */
 function show(fresh) {
   clearTimeout(writing);
   $("deal-term").value = deal.term; $("deal-billing").value = deal.billing; $("deal-discount").value = deal.discount;
   $("discount-value").textContent = `${deal.discount}%`;
+  introduce();
+  $("no-raise").hidden = deal.term > 0;
   const fills = [];
   const put = (node, text, line) => { if (node.textContent !== text && !fresh && !still && node.textContent) node.animate?.([{ color: "#fff", textShadow: "0 0 14px #a5f2d0" }, {}], 900); node.textContent = text; fills.push([node, line]); };
   deal.lines.forEach(([item], i) => {
-    const row = $(`line-${i}`), x = card.items[item], token = form.answers[i].token, monthly = of(token, "line monthly");
-    row.querySelector(".unit").textContent = x.unit === "fixed fee" || x.unit === "platform" ? "" : `${x.unit}s`.replace("callss", "calls");
-    row.querySelector(".volume").textContent = x.tiered && of(token, "found tier keep %") < 100 ? `${100 - of(token, "found tier keep %")}% off` : "";
-    put(row.querySelector(".charge"), x.recurring ? `${amount(monthly)} a month` : "once", i);
+    const row = $(`line-${i}`), x = card.items[item], token = form.answers[i].token;
+    const each = { "fixed fee": "fixed fee", platform: "platform", "1,000 API calls": "thousand API calls" }[x.unit] ?? x.unit, off = x.tiered ? 100 - of(token, "found tier keep %") : 0;
+    row.querySelector(".detail").textContent = `${dollars(x.cents)} per ${each}`.replace("per fixed fee", "fixed fee") + (off ? `, ${off}% volume discount` : "");
+    const raise = row.querySelector(".up select"); raise.value = deal.lines[i][2]; raise.hidden = !x.recurring; raise.disabled = deal.term === 0;
+    row.querySelector(".month small").textContent = x.recurring ? "Monthly, year 1" : "Charged";
+    row.querySelector(".never").hidden = x.recurring;
+    put(row.querySelector(".charge"), x.recurring ? amount(monthlyIn(i, 1)) : "One-time", i);
     put(row.querySelector(".amount"), amount(form.answers[i].output), i);
   });
-  const top = Math.max(1, ...[5, 6, 7].map((k) => form.answers[MOST_LINES + k].output));
+  const top = Math.max(1, ...[5, 6, 7].map((k) => Number(form.answers[MOST_LINES + k].output)));
   for (let k = 0; k < 8; k++) {
     const b = $(`sum-${k}`), x = form.answers[MOST_LINES + k].output;
     put(b.querySelector("b"), amount(x), deal.lines.length + k * 0.4);
-    if (k > 4) b.querySelector("i").style.transform = `scaleX(${x / top})`;
+    if (k > 4) b.querySelector("i").style.transform = `scaleX(${Number(x) / top})`;
   }
   const wrong = form.answers.filter((a) => !a.right).length;
   $("agree").textContent = wrong ? `${wrong} amounts differ from an ordinary calculator.` : "An ordinary calculator agrees with every amount.";
@@ -183,7 +227,7 @@ function show(fresh) {
 }
 
 // Following an amount back to its sources
-const parts = (list) => { $("path").replaceChildren(...list.flatMap(([join, text, label]) => { const part = el("span", "part"); part.append(el("b", "", text), el("small", "", label)); return join ? [el("span", "join", join), part] : [part]; })); };
+const parts = (list) => { $("path").scrollLeft = 0; $("path").replaceChildren(...list.flatMap((entry) => { if (entry === "next") return [el("span", "next")]; const [join, text, label] = entry; const part = el("span", "part"); part.append(el("b", "", text), el("small", "", label)); return join ? [el("span", "join", join), part] : [part]; })); };
 function report(heading, text, bad) {
   $("why").textContent = heading; $("how").textContent = text; $("how").classList.toggle("bad", Boolean(bad));
 }
@@ -211,33 +255,37 @@ function choose(next) {
   wires(links);
 }
 function traceLine(i) {
-  const [item, quantity] = deal.lines[i], x = card.items[item], end = form.answers[i].token, term = card.terms[deal.term];
+  const [item, , increase] = deal.lines[i], x = card.items[item], end = form.answers[i].token, term = card.terms[deal.term];
   const list = [["", dollars(x.cents), x.name], ["×", plain(of(end, "quantity")), "quantity"]];
   if (of(end, "line tiered") && of(end, "found tier keep %") < 100) list.push(["×", `${of(end, "found tier keep %")}%`, "volume"]);
   if (x.recurring) {
     if (term.off) list.push(["×", `${of(end, "deal term keep %")}%`, term.name]);
     if (deal.discount) list.push(["×", `${of(end, "deal extra keep %")}%`, "extra discount"]);
-    list.push(["×", plain(of(end, "months counted")), "months"]);
+    if (rises(i)) {
+      list.push(["=", amount(monthlyIn(i, 1)), "a month in year 1"], "next");
+      for (let year = 1; year <= deal.term + 1; year++) list.push([year > 1 ? "+" : "", amount(monthlyIn(i, year) * 12n), year > 1 ? `year ${year}, up ${increase}%` : "year 1"]);
+    } else list.push(["×", plain(of(end, "months counted")), "months"]);
   }
   list.push(["=", amount(form.answers[i].output), "this line"]);
   parts(list);
-  report(`Line ${i + 1}: ${amount(form.answers[i].output)}`, `The model read the ${x.name} row of the rate card, then multiplied. ${x.recurring ? "It charges this line every month." : "It charges this line once, at signing."}`);
+  report(`Line ${i + 1}: ${amount(form.answers[i].output)}`, `The model read the ${x.name} row of the rate card, then multiplied. ${rises(i) ? `The price goes up ${increase}% at the start of each later year.` : x.recurring ? "It charges this line every month." : "It charges this line once, at signing."}`);
   return [...lineSources(i).map((l) => [...l, 0, 1]), ...(x.recurring ? termSource().map((l) => [...l, 0.5, 1]) : []), [`line-${i}`, "sum-3", 0.6, 1]];
 }
 function traceSum(k) {
-  const answer = form.answers[MOST_LINES + k], used = deal.lines.map((_, i) => [i, share(k, i)]).filter(([, x]) => x > 0), top = Math.max(1, ...used.map((u) => u[1])), count = of(answer.token, "months counted");
+  const answer = form.answers[MOST_LINES + k], used = deal.lines.map((_, i) => [i, share(k, i)]).filter(([, x]) => x > 0n), top = Math.max(1, ...used.map((u) => Number(u[1]))), count = of(answer.token, "months counted");
   const monthly = used.some(([i]) => of(form.answers[i].token, "line monthly") > 0);
+  const raised = used.some(([i]) => rises(i));
   parts(used.length ? [...used.map(([i, x], n) => [n ? "+" : "", amount(x), card.items[deal.lines[i][0]].name]), ...(used.length > 1 ? [["=", amount(answer.output), "total"]] : [])] : [["", "$0.00", "nothing to add"]]);
   const label = $(`sum-${k}`).firstChild.textContent;
   const how = {
     0: "One attention head reads every line at once and adds up the one-time charges.",
-    1: "One attention head reads every line at once and adds up the monthly charges.",
-    2: "The monthly charges, times 12.",
-    3: `Every monthly charge for ${months(count)}, plus the one-time charges.`,
+    1: "One attention head reads every line at once and adds up the monthly charges, before any yearly increase.",
+    2: "The recurring monthly charges in year 1, times 12.",
+    3: `Every monthly charge for ${months(count)}${raised ? ", with the yearly increases" : ""}, plus the one-time charges.`,
     4: `Billed ${card.billing[deal.billing].name.toLowerCase()}, so the first invoice covers ${months(count)}, plus the one-time charges.`,
-  }[k] ?? (count ? `${months(count)} of this contract fall in year ${k - 4}${k === 5 && form.answers[MOST_LINES].output > 0 ? ", and the one-time charges are due then too" : ""}.` : `This contract ends before year ${k - 4}.`);
+  }[k] ?? (count ? `${months(count)} of this contract fall in year ${k - 4}${k > 5 && raised ? ", at the increased prices" : ""}${k === 5 && form.answers[MOST_LINES].output > 0n ? ", and the one-time charges are due then too" : ""}.` : `This contract ends before year ${k - 4}.`);
   report(`${label}: ${amount(answer.output)}`, used.length ? how : deal.lines.length ? how : "Add a line to start.");
-  const links = used.map(([i, x]) => [`line-${i}`, `sum-${k}`, 0, 0.35 + 0.65 * x / top]);
+  const links = used.map(([i, x]) => [`line-${i}`, `sum-${k}`, 0, 0.35 + 0.65 * Number(x) / top]);
   if (k === 4 && monthly) links.push(["field-billing", `sum-${k}`, 0, 0.6]);
   for (const [i] of used) links.push(...lineSources(i).map((l) => [...l, 0.45, 0.6]));
   if (monthly) links.push(...termSource().map((l) => [...l, 0.9, 0.6]));
@@ -245,10 +293,10 @@ function traceSum(k) {
 }
 /** The other direction: every amount that uses one price. */
 function traceItem(item) {
-  const x = card.items[item], lines = deal.lines.flatMap(([n], i) => n === item ? [i] : []), sums = [0, 1, 2, 3, 4, 5, 6, 7].filter((k) => lines.some((i) => share(k, i) > 0));
+  const x = card.items[item], lines = deal.lines.flatMap(([n], i) => n === item ? [i] : []), sums = [0, 1, 2, 3, 4, 5, 6, 7].filter((k) => lines.some((i) => share(k, i) > 0n));
   parts([["", dollars(x.cents), `for each ${x.unit}${x.recurring ? " a month" : ""}`]]);
   report(`${x.name} price`, lines.length ? `This price is one of the model's weights, and it affects ${lines.length + sums.length} amounts. Change it in the rate card and watch them move.` : "This deal doesn't use it. Add it as a line, or choose another price.");
-  return [...lines.map((i) => [`item-${item}`, `line-${i}`, 0, 1]), ...lines.flatMap((i) => sums.filter((k) => share(k, i) > 0).map((k) => [`line-${i}`, `sum-${k}`, 0.45, 0.8]))];
+  return [...lines.map((i) => [`item-${item}`, `line-${i}`, 0, 1]), ...lines.flatMap((i) => sums.filter((k) => share(k, i) > 0n).map((k) => [`line-${i}`, `sum-${k}`, 0.45, 0.8]))];
 }
 /** Draws a curve for each link, behind the text. Links are [from, to, delay, strength]. */
 function wires(links, quiet) {
@@ -257,7 +305,7 @@ function wires(links, quiet) {
   svg.setAttribute("viewBox", `0 0 ${frame.width} ${frame.height}`); svg.setAttribute("width", frame.width); svg.setAttribute("height", frame.height);
   svg.replaceChildren(...links.flatMap(([from, to, delay = 0, strength = 1]) => {
     const key = `${from} ${to}`, a = $(from)?.getBoundingClientRect(), b = $(to)?.getBoundingClientRect();
-    if (!a || !b || seen.has(key)) return [];
+    if (!a?.width || !b?.width || seen.has(key)) return [];
     seen.add(key);
     const beside = a.right <= b.left + 4, y = (r) => r.top + r.height / 2 - frame.top;
     let d;
@@ -292,5 +340,5 @@ async function prove() {
 }
 
 buildDesk();
-setMode("deal");
-show(true);
+// The page opens on the film. A link to a deal opens the order form.
+if (fromLink(location.hash)) { setMode("deal"); show(true); } else setMode("learn");

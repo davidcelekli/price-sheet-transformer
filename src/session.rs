@@ -3,7 +3,7 @@
 use crate::calculator::calculate;
 use crate::check;
 use crate::compile::{CHANNELS, Compiled, compile};
-use crate::deal::{self, Deal, Desk};
+use crate::deal::{self, Deal, Desk, Line};
 use crate::model::{Matrix, Model};
 use crate::sheet::{self, MAX_QUANTITY, Sheet};
 use std::fmt::Write;
@@ -33,10 +33,11 @@ fn list<T>(items: impl IntoIterator<Item = T>, show: impl Fn(T) -> String) -> St
     format!("[{}]", items.into_iter().map(show).collect::<Vec<_>>().join(","))
 }
 
-/// Reads a line such as 1:250, for 250 of the second item.
-fn line(word: &str) -> Option<(usize, u32)> {
-    let (item, quantity) = word.split_once(':')?;
-    Some((item.parse().ok()?, quantity.parse().ok()?))
+/// Reads a line such as 1:250:5, for 250 of the second item with a yearly increase of 5%.
+fn line(word: &str) -> Option<Line> {
+    let mut parts = word.split(':');
+    let line = Line { item: parts.next()?.parse().ok()?, quantity: parts.next()?.parse().ok()?, increase: parts.next()?.parse().ok()? };
+    parts.next().is_none().then_some(line)
 }
 
 /// Every weight matrix with its group, and a function that names a cell by row and column.
@@ -122,10 +123,10 @@ impl Session {
             "deal" => {
                 let deal = Deal { term: index(1)?, discount: index(2)? as u32, billing: index(3)?, lines: words[4..].iter().map(|w| line(w)).collect::<Option<_>>().ok_or("A line is not complete.")? };
                 let fits = deal.term < deal::TERMS.len() && deal.discount <= deal::TOP_DISCOUNT && deal.billing < deal::BILLING.len() && deal.lines.len() <= deal::LINES;
-                if !fits || deal.lines.iter().any(|(item, _)| *item >= self.desk.items.len()) {
+                if !fits || deal.lines.iter().any(|l| l.item >= self.desk.items.len() || l.increase > deal::TOP_INCREASE) {
                     return Err("That is not on the rate card.".into());
                 }
-                if deal.lines.iter().any(|(_, quantity)| !(1..=deal::MOST).contains(quantity)) {
+                if deal.lines.iter().any(|l| !(1..=deal::MOST).contains(&l.quantity)) {
                     return Err("Enter a whole number from 1 to 9,999.".into());
                 }
                 self.deal(&deal)
@@ -143,16 +144,17 @@ impl Session {
         });
         let (all, used) = parts.chain([&model.embed, &model.position]).map(weights).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         format!(
-            r#"{{"items":{},"terms":{},"billing":{},"tiers":{},"weights":{all},"used":{used},"heads":{}}}"#,
+            r#"{{"items":{},"terms":{},"billing":{},"tiers":{},"increase":{},"weights":{all},"used":{used},"heads":{}}}"#,
             list(&self.desk.items, |i| format!(r#"{{"name":{},"unit":{},"cents":{},"recurring":{},"tiered":{}}}"#, text(i.name), text(i.unit), i.cents, i.recurring, i.tiered)),
             list(&deal::TERMS, |t| format!(r#"{{"name":{},"months":{},"off":{}}}"#, text(t.0), t.1, t.2)),
             list(&deal::BILLING, |b| format!(r#"{{"name":{},"months":{}}}"#, text(b.0), b.1)),
             list(&deal::TIERS, |t| format!(r#"{{"from":{},"off":{}}}"#, t.0, t.1)),
+            deal::TOP_INCREASE,
             list(model.blocks.iter().flat_map(|b| &b.heads), |h| text(&h.name)),
         )
     }
 
-    /// The answers, with every attention weight that isn't zero as [token, head, source, share].
+    /// The answers, as text because they can be longer than a JavaScript number holds, with every attention weight that isn't zero as [token, head, source, share].
     fn deal(&self, deal: &Deal) -> Result<String, String> {
         let (answers, trace) = self.desk.answer(deal)?;
         let mut reads = vec![];
@@ -164,7 +166,7 @@ impl Session {
         let names = self.desk.channels();
         Ok(format!(
             r#"{{"answers":{},"tokens":{},"reads":[{}],"state":{}}}"#,
-            list(&answers, |a| format!(r#"{{"token":{},"output":{},"expected":{},"right":{}}}"#, a.token, number(a.output), a.expected, a.right())),
+            list(&answers, |a| format!(r#"{{"token":{},"output":"{}","right":{}}}"#, a.token, a.output(), a.right())),
             list(self.desk.tokens(deal), |t| text(&self.desk.model.vocab[t])),
             reads.join(","),
             list(&trace.state, |row| {

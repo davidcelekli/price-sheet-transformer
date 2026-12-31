@@ -1,6 +1,9 @@
 //! A second transformer, built the same way, that fills in a whole order form: up to eight lines of
 //! recurring and one-time charges, then the totals and the invoices for each year.
 //! Its weights are calculated from the rate card below. Amounts are in hundred-millionths of a dollar.
+//!
+//! A yearly increase needs more decimal places than one 64-bit number can hold exactly, so the model
+//! answers with three numbers: the amount before increases, the increases, and the increases on increases.
 
 use crate::compile::{GAP, Space};
 use crate::model::{Block, FeedForward, Head, Matrix, Model, Runner, Trace};
@@ -8,6 +11,10 @@ use crate::model::{Block, FeedForward, Head, Matrix, Model, Runner, Trace};
 pub const LINES: usize = 8;
 pub const MOST: u32 = 9_999;
 pub const TOP_DISCOUNT: u32 = 50;
+/// The steepest yearly price increase a line can have, in percent.
+pub const TOP_INCREASE: u32 = 15;
+/// Tokens in one line of the form: item, four digits, yearly increase, "=".
+const WORDS: usize = 7;
 /// Months between invoices.
 pub const BILLING: [(&str, u32); 3] = [("Yearly", 12), ("Quarterly", 3), ("Monthly", 1)];
 pub const TERMS: [(&str, u32, u32); 3] = [("1 year", 12, 0), ("2 years", 24, 8), ("3 years", 36, 15)];
@@ -47,7 +54,14 @@ pub struct Deal {
     pub term: usize,
     pub discount: u32,
     pub billing: usize,
-    pub lines: Vec<(usize, u32)>,
+    pub lines: Vec<Line>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub item: usize,
+    pub quantity: u32,
+    /// Percent added to a recurring price at the start of year 2, and again on top at the start of year 3.
+    pub increase: u32,
 }
 
 const CHANNELS: [&str; 59] = [
@@ -67,9 +81,14 @@ const EXTRA: [&str; 10] = [
     "found price", "found recurring", "found one-time", "found tiered", "found not tiered",
     "found months", "found term keep %", "is contract", "is due", "is year",
 ];
-const MORE: [&str; 9] = [
+const MORE: [&str; 33] = [
     "line recurring", "line is one-time", "line tiered", "line not tiered",
     "deal months", "deal term keep %", "deal extra keep %", "deal invoice months", "year start",
+    "is line increase row", "line increase row id", "line increase row -id²", "is line increase asked", "line increase asked id",
+    "increase %", "increase % squared", "found increase %", "found increase % squared",
+    "years", "found years", "deal years", "is year 2", "is year 3",
+    "keep × increase", "keep × increase squared", "line increase", "line increase on increase", "all increases", "all increases on increases",
+    "increases counted", "increases on increases counted", "total increase", "total increase on increase",
 ];
 
 pub struct Desk {
@@ -81,18 +100,31 @@ pub struct Desk {
     discounts_at: usize,
     billing_at: usize,
     digits_at: usize,
+    increases_at: usize,
     end: usize,
+    /// Reads the three numbers of an answer.
+    readout: [Vec<f64>; 3],
 }
 
 /// One answer the model gives, beside the calculator's.
 pub struct Answer {
     pub token: usize,
-    pub output: f64,
+    pub parts: [f64; 3],
+    /// In millionths of a millionth of a dollar.
     pub expected: i128,
 }
 impl Answer {
+    /// The three numbers put together. Increases are held for one month and always apply for whole years.
+    pub fn output(&self) -> i128 {
+        let [base, increase, more] = self.parts.map(|x| x as i128);
+        base * 10_000 + 12 * (increase * 100 + more)
+    }
+    /// Below 2^53, a 64-bit number holds every whole number exactly.
+    pub fn exact(&self) -> bool {
+        self.parts.iter().all(|x| x.fract() == 0.0 && *x < (1u64 << 53) as f64)
+    }
     pub fn right(&self) -> bool {
-        self.output == self.expected as f64
+        self.exact() && self.output() == self.expected
     }
 }
 
@@ -122,7 +154,7 @@ impl Desk {
         }
         for (i, (name, months, off)) in TERMS.iter().enumerate() {
             let id = (i + 1) as f64;
-            token(format!("{name} row"), &[("is term row", 1.0), ("term row id", id), ("term row -id²", -id * id), ("months", (*months).into()), ("term keep %", (100 - off).into())]);
+            token(format!("{name} row"), &[("is term row", 1.0), ("term row id", id), ("term row -id²", -id * id), ("months", (*months).into()), ("years", (*months / 12).into()), ("term keep %", (100 - off).into())]);
         }
         let mut offset = 0.0;
         for (i, (from, off)) in TIERS.iter().enumerate() {
@@ -156,7 +188,11 @@ impl Desk {
         for d in 0..10 {
             digits_at = token(d.to_string(), &[("digit", d.into())]) - d as usize;
         }
-        let end = token("=".into(), &[("is line end", 1.0), ("is line item asked", 1.0), ("is line digit asked", 1.0), ("reads deal terms", 1.0), ("is contract", 1.0), ("one-time counted", 1.0)]);
+        let mut increases_at = 0;
+        for up in 0..=TOP_INCREASE {
+            increases_at = token(format!("+{up}% a year"), &[("increase %", up.into()), ("increase % squared", (up * up).into())]) - up as usize;
+        }
+        let end = token("=".into(), &[("is line increase asked", 1.0), ("is line end", 1.0), ("is line item asked", 1.0), ("is line digit asked", 1.0), ("reads deal terms", 1.0), ("is contract", 1.0), ("one-time counted", 1.0)]);
         for name in SUMMARY {
             let mut weights = vec![("is summary", 1.0), ("reads deal terms", 1.0)];
             weights.extend(match name {
@@ -166,20 +202,21 @@ impl Desk {
                 "Total contract value" => vec![("is contract", 1.0), ("one-time counted", 1.0)],
                 "Due at signing" => vec![("is due", 1.0), ("one-time counted", 1.0)],
                 "Year 1" => vec![("is year", 1.0), ("one-time counted", 1.0)],
-                "Year 2" => vec![("is year", 1.0), ("year start", 12.0)],
-                _ => vec![("is year", 1.0), ("year start", 24.0)],
+                "Year 2" => vec![("is year", 1.0), ("is year 2", 1.0), ("year start", 12.0)],
+                _ => vec![("is year", 1.0), ("is year 3", 1.0), ("year start", 24.0)],
             });
             token(name.into(), &weights);
         }
 
         // Positions tell each token which line it is on and each digit its place.
         let rows = 1 + items.len() + TERMS.len() + TIERS.len();
-        let position = (0..rows + 4 + LINES * 6 + SUMMARY.len()).map(|i| {
-            let Some(at) = i.checked_sub(rows + 4).filter(|at| *at < LINES * 6) else { return s.vector(&[]) };
-            let line = (at / 6 + 1) as f64;
-            match at % 6 {
+        let position = (0..rows + 4 + LINES * WORDS + SUMMARY.len()).map(|i| {
+            let Some(at) = i.checked_sub(rows + 4).filter(|at| *at < LINES * WORDS) else { return s.vector(&[]) };
+            let line = (at / WORDS + 1) as f64;
+            match at % WORDS {
                 0 => s.vector(&[("is line item row", 1.0), ("line item row id", line), ("line item row -id²", -line * line)]),
-                5 => s.vector(&[("line item asked id", line), ("line digit asked id", line)]),
+                5 => s.vector(&[("is line increase row", 1.0), ("line increase row id", line), ("line increase row -id²", -line * line)]),
+                6 => s.vector(&[("line item asked id", line), ("line digit asked id", line), ("line increase asked id", line)]),
                 place => s.vector(&[("is line digit row", 1.0), ("line digit row id", line), ("line digit row -id²", -line * line), ("place value", [1000.0, 100.0, 10.0, 1.0][place - 1])]),
             }
         });
@@ -216,7 +253,7 @@ impl Desk {
             Block {
                 heads: vec![
                     s.lookup("Find the item", "item", &["price", "recurring", "one-time", "tiered", "not tiered"], &["found price", "found recurring", "found one-time", "found tiered", "found not tiered"]),
-                    s.lookup("Find the term", "term", &["months", "term keep %"], &["found months", "found term keep %"]),
+                    s.lookup("Find the term", "term", &["months", "years", "term keep %"], &["found months", "found years", "found term keep %"]),
                 ],
                 ffn: ffn(vec![(one("digit"), one("place value"), "digit value")]),
             },
@@ -224,7 +261,8 @@ impl Desk {
                 heads: vec![
                     s.lookup("Read the line's item", "line item", &["found price", "found recurring", "found one-time", "found tiered", "found not tiered"], &["line price", "line recurring", "line is one-time", "line tiered", "line not tiered"]),
                     digits,
-                    gather(&s, "Read the deal terms", "reads deal terms", "is deal term", 4.0, &["found months", "found term keep %", "extra keep %", "invoice months"], &["deal months", "deal term keep %", "deal extra keep %", "deal invoice months"]),
+                    s.lookup("Read the line's yearly increase", "line increase", &["increase %", "increase % squared"], &["found increase %", "found increase % squared"]),
+                    gather(&s, "Read the deal terms", "reads deal terms", "is deal term", 4.0, &["found months", "found years", "found term keep %", "extra keep %", "invoice months"], &["deal months", "deal years", "deal term keep %", "deal extra keep %", "deal invoice months"]),
                 ],
                 ffn: ffn(vec![
                     (one("line price"), one("quantity"), "price × quantity"),
@@ -233,6 +271,10 @@ impl Desk {
                     (one("deal invoice months"), one("is due"), "months counted"),
                     (vec![("deal months", 1.0), ("year start", -1.0)], one("is year"), "months counted"),
                     (vec![("deal months", 1.0), ("year start", -1.0), ("is year", -12.0)], vec![("is year", -1.0)], "months counted"),
+                    // Year 2 has one increase. Year 3 has two, and one increase on an increase. A contract has all of them.
+                    (vec![("deal years", 1.0), ("one", -1.0)], vec![("is contract", 1.0), ("is year 2", 1.0)], "increases counted"),
+                    (vec![("deal years", 1.0), ("one", -2.0)], vec![("is contract", 1.0), ("is year 2", -1.0), ("is year 3", 2.0)], "increases counted"),
+                    (vec![("deal years", 1.0), ("one", -2.0)], vec![("is contract", 1.0), ("is year 3", 1.0)], "increases on increases counted"),
                 ]),
             },
             Block {
@@ -242,6 +284,8 @@ impl Desk {
                     (one("line not tiered"), vec![("one", 100.0)], "volume keep %"),
                     (one("line recurring"), one("price × quantity"), "monthly, no discount"),
                     (one("line is one-time"), one("price × quantity"), "one-time, no discount"),
+                    (one("found increase %"), one("deal keep"), "keep × increase"),
+                    (one("found increase % squared"), one("deal keep"), "keep × increase squared"),
                 ]),
             },
             Block {
@@ -255,26 +299,31 @@ impl Desk {
                 heads: vec![],
                 ffn: ffn(vec![
                     (one("monthly after volume"), one("deal keep"), "line monthly"),
+                    (one("monthly after volume"), one("keep × increase"), "line increase"),
+                    (one("monthly after volume"), one("keep × increase squared"), "line increase on increase"),
                     (one("one-time after volume"), vec![("one", 10_000.0)], "line one-time"),
                 ]),
             },
             Block {
-                heads: vec![gather(&s, "Add up the lines", "is summary", "is line end", LINES as f64, &["line monthly", "line one-time"], &["all monthly", "all one-time"])],
+                heads: vec![gather(&s, "Add up the lines", "is summary", "is line end", LINES as f64, &["line monthly", "line one-time", "line increase", "line increase on increase"], &["all monthly", "all one-time", "all increases", "all increases on increases"])],
                 ffn: ffn(vec![
                     (vec![("line monthly", 1.0), ("all monthly", 1.0)], one("months counted"), "total"),
                     (vec![("line one-time", 1.0), ("all one-time", 1.0)], one("one-time counted"), "total"),
+                    (vec![("line increase", 1.0), ("all increases", 1.0)], one("increases counted"), "total increase"),
+                    (vec![("line increase on increase", 1.0), ("all increases on increases", 1.0)], one("increases on increases counted"), "total increase on increase"),
                 ]),
             },
         ];
+        let readout = ["total", "total increase", "total increase on increase"].map(|name| s.vector(&[(name, 1.0)]));
         let model = Model {
             channels: names.iter().map(|c| c.to_string()).collect(),
             embed: Matrix::new(names.len(), embed),
             vocab,
             position,
             blocks,
-            readout: s.vector(&[("total", 1.0)]),
+            readout: readout[0].clone(),
         };
-        Desk { items, model, names, items_at, terms_at, discounts_at, billing_at, digits_at, end }
+        Desk { items, model, names, items_at, terms_at, discounts_at, billing_at, digits_at, increases_at, end, readout }
     }
 
     pub fn channels(&self) -> &[&'static str] {
@@ -287,11 +336,11 @@ impl Desk {
     pub fn opening(&self, deal: &Deal) -> Vec<usize> {
         (0..=self.rows()).chain([self.terms_at + deal.term, self.discounts_at + deal.discount as usize, self.billing_at + deal.billing]).collect()
     }
-    /// One line of the form, such as: Software seats 0 2 5 0 =
-    pub fn line(&self, line: Option<&(usize, u32)>) -> [usize; 6] {
-        let (item, quantity) = line.map_or((self.items_at, 0), |(item, quantity)| (self.items_at + 1 + item, *quantity));
+    /// One line of the form, such as: Software seats 0 2 5 0 +5% a year =
+    pub fn line(&self, line: Option<&Line>) -> [usize; WORDS] {
+        let (item, quantity, increase) = line.map_or((self.items_at, 0, 0), |l| (self.items_at + 1 + l.item, l.quantity, l.increase as usize));
         let digit = |place| self.digits_at + (quantity / place % 10) as usize;
-        [item, digit(1000), digit(100), digit(10), digit(1), self.end]
+        [item, digit(1000), digit(100), digit(10), digit(1), self.increases_at + increase, self.end]
     }
     pub fn tokens(&self, deal: &Deal) -> Vec<usize> {
         let mut all = self.opening(deal);
@@ -300,13 +349,14 @@ impl Desk {
         all
     }
 
+    /// The three numbers of the answer after the last token read.
+    pub fn parts(&self, runner: &Runner) -> [f64; 3] {
+        [0, 1, 2].map(|i| runner.read_off(&self.readout[i]))
+    }
+
     /// Fills in the form. There is an answer after each "=" and after each word of the summary.
     pub fn answer(&self, deal: &Deal) -> Result<(Vec<Answer>, Trace), String> {
         let (lines, totals) = crate::calculator::calculate_deal(&self.items, deal);
-        // Above this, 64-bit numbers can no longer hold every step exactly.
-        if totals.iter().any(|t| *t > 1 << 53) {
-            return Err("This deal is over $90 million, which is more than this model can add up exactly.".into());
-        }
         let mut runner = Runner::new(&self.model);
         runner.trace = Some(Trace::default());
         let mut answers = vec![];
@@ -314,8 +364,11 @@ impl Desk {
         for token in self.tokens(deal) {
             runner.read(token);
             if token >= self.end {
-                answers.push(Answer { token: runner.length() - 1, output: runner.output(), expected: expected.next().expect("one amount for each answer") });
+                answers.push(Answer { token: runner.length() - 1, parts: self.parts(&runner), expected: expected.next().expect("one amount for each answer") });
             }
+        }
+        if !answers.iter().all(Answer::exact) {
+            return Err("This deal is more than the model can add up exactly. The limit is about $90 million, or less with steep yearly increases.".into());
         }
         Ok((answers, runner.trace.take().unwrap_or_default()))
     }
@@ -337,7 +390,8 @@ impl Desk {
                 let edge = TIERS[next(TIERS.len())].0 as i64 + next(3) as i64 - 1;
                 let quantity = if next(2) == 0 { edge.max(1) as u32 } else { next(MOST as usize) as u32 + 1 };
                 let item = next(self.items.len());
-                deal.lines.push((item, if self.items[item].cents > 100_000 { quantity % 50 + 1 } else { quantity }));
+                let quantity = if self.items[item].cents > 100_000 { quantity % 50 + 1 } else { quantity };
+                deal.lines.push(Line { item, quantity, increase: next(TOP_INCREASE as usize + 1) as u32 });
             }
             if let Ok((all, _)) = self.answer(&deal) {
                 answers += all.len() as u32;

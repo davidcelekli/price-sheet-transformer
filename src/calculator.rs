@@ -16,28 +16,35 @@ pub fn calculate(sheet: &Sheet, product: usize, quantity: u32, term: usize) -> i
 }
 
 /// The ordinary way to work out an order form: the contract value of each line, then the eight totals.
-/// The result is in hundred-millionths of a dollar.
+/// The result is in millionths of a millionth of a dollar.
 pub fn calculate_deal(items: &[Item], deal: &Deal) -> (Vec<i128>, [i128; 8]) {
     let (_, months, term_off) = TERMS[deal.term];
     let invoice = BILLING[deal.billing].1;
-    let (mut monthly, mut once) = (0, 0);
+    let mut monthly = [0, 0, 0];
+    let mut once = 0;
+    let in_year = |y: u32| i128::from(months.saturating_sub(12 * y).min(12));
     let mut lines = vec![];
-    for &(item, quantity) in &deal.lines {
-        let item = &items[item];
-        let mut amount = i128::from(item.cents) * i128::from(quantity) * 1_000_000;
+    for line in &deal.lines {
+        let (item, quantity) = (&items[line.item], line.quantity);
+        let mut amount = i128::from(item.cents) * i128::from(quantity) * 10_000_000_000;
         if item.tiered {
             let off = TIERS.iter().rev().find(|t| quantity >= t.0).map_or(0, |t| t.1);
             amount = amount / 100 * i128::from(100 - off);
         }
         if item.recurring {
             amount = amount / 10_000 * i128::from((100 - term_off) * (100 - deal.discount));
-            monthly += amount;
-            lines.push(amount * i128::from(months));
+            let mut value = 0;
+            for year in 0..3 {
+                monthly[year as usize] += amount;
+                value += amount * in_year(year);
+                amount = amount / 100 * i128::from(100 + line.increase);
+            }
+            lines.push(value);
         } else {
             once += amount;
             lines.push(amount);
         }
     }
-    let year = |y: u32| monthly * i128::from(months.saturating_sub(12 * (y - 1)).min(12));
-    (lines, [once, monthly, monthly * 12, monthly * i128::from(months) + once, monthly * i128::from(invoice) + once, year(1) + once, year(2), year(3)])
+    let [one, two, three] = [0, 1, 2].map(|y| monthly[y as usize] * in_year(y));
+    (lines, [once, monthly[0], monthly[0] * 12, one + two + three + once, monthly[0] * i128::from(invoice) + once, one + once, two, three])
 }

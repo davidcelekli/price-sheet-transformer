@@ -1,20 +1,14 @@
 /**
- * The film in "How it works". Every frame is drawn from the time and the current quote, so it can be
- * paused, dragged and changed. The numbers come from the model, or from the small training run below.
+ * The film in "How it works". The camera travels past glass plates while subtitles tell the story of one order.
+ * Every frame follows from the time and the current order, so the film can be paused, dragged and changed.
+ * The numbers come from the model, or from the small training run below.
  */
-let high = 480;
-const film = { t: 0, playing: false, speed: 1, voice: false, knob: null, chapters: [], end: 0, last: 0, said: -1, wait: false };
+const film = { t: 0, playing: false, speed: 1, voice: false, knob: null, chapters: [], paint: [], end: 0, last: 0, said: -1, wait: false, shown: null, wall: null, red: null };
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
 const mix = (a, b, t) => a + (b - a) * t;
 const dollars = (cents) => money(cents / 100);
 
-/** Softmax over -strength × distance², which is the score the product head uses. Its own strength is 1,000. */
-function match(asked, count, strength) {
-  const scores = Array.from({ length: count }, (_, i) => -strength * (i - asked) ** 2);
-  const powers = scores.map(Math.exp), sum = powers.reduce((a, b) => a + b);
-  return { scores, shares: powers.map((p) => p / sum) };
-}
 /** Learns up to five prices from order totals alone, with plain gradient descent. */
 const ROUNDS = 120;
 function train(products) {
@@ -35,327 +29,208 @@ function train(products) {
 const memo = new Map();
 const remember = (key, make) => { if (!memo.has(key)) { if (memo.size > 400) memo.clear(); memo.set(key, make()); } return memo.get(key); };
 const priceOf = (q) => remember(`${q.product} ${q.term} ${q.seats}`, () => healthy(`quote ${q.product} ${q.term} ${q.seats}`));
+const priceWeight = () => weights.weights[weightAt("Token", `${sheet.products[asked.product].name} row: price`)];
 /** Quotes from the model with one price weight changed. The weight is put back straight away. */
 function changedPrices(quotes, cents) {
   return remember(`changed ${asked.product} ${cents} ${quotes.map((q) => [q.product, q.term, q.seats])}`, () => {
-    const w = weights.weights[weightAt("Token", `${sheet.products[asked.product].name} row: price`)];
+    const w = priceWeight();
     ask(`set ${w.tensor} ${w.cell} ${cents}`);
     try { return quotes.map((q) => ask(`quote ${q.product} ${q.term} ${q.seats}`)); } finally { ask("reset"); }
   });
 }
 
-// Drawing
-let pen, tall = false;
+// Drawing. A film plate is 600 units wide and 417 high.
+let pen;
 function type(text, x, y, size, { color = WHITE, alpha = 1, align = "left", weight = 500, room = 9999 } = {}) {
-  if (alpha <= 0.01) return 0;
+  if (alpha <= 0.01) return;
   pen.textAlign = align; pen.textBaseline = "middle";
   do pen.font = `${weight} ${size}px ${FACE}`; while (pen.measureText(text).width > room && (size -= 0.5) > 8);
-  pen.fillStyle = css(color, alpha);
+  pen.fillStyle = css(color, alpha); pen.shadowColor = css(color, 0.5 * alpha); pen.shadowBlur = size * 0.5;
   pen.fillText(text, x, y);
-  return pen.measureText(text).width;
+  pen.shadowBlur = 0;
 }
 const fill = (x, y, w, h, color, alpha) => { if (w > 0 && alpha > 0.01) { pen.fillStyle = css(color, alpha); pen.fillRect(x, y, w, h); } };
-const halves = () => tall ? [{ x: 0, y: 0, w: 400, h: 236 }, { x: 0, y: 254, w: 400, h: 236 }] : [{ x: 0, y: 0, w: 585, h: high }, { x: 615, y: 0, w: 585, h: high }];
-/** A pane of glass with a heading. Returns the space inside it. */
-function glass({ x, y, w, h }, heading, alpha = 1) {
-  if (alpha <= 0.01) return { x, y, w, h };
-  pen.fillStyle = `rgba(10,24,20,${0.85 * alpha})`; pen.fillRect(x, y, w, h);
-  const rim = pen.createLinearGradient(0, y, 0, y + h);
-  rim.addColorStop(0, css(MINT, 0.2 * alpha)); rim.addColorStop(1, css(MINT, 0.75 * alpha));
-  pen.strokeStyle = rim; pen.lineWidth = 1.5; pen.strokeRect(x, y, w, h);
-  const pad = tall ? 14 : 28, top = tall ? 32 : 56;
-  type(heading, x + pad, y + (tall ? 18 : 34), tall ? 15 : 21, { color: MINT, alpha, room: w - pad * 2 });
-  return { x: x + pad, y: y + top, w: w - pad * 2, h: h - top - (tall ? 8 : 20) };
+/** Paints one plate with its heading. The text sits between 34 and 566. */
+function sheetOf(n, heading, draw) {
+  pane(scene.plates[n], (_, w, h, ink) => { pen = ink; const s = w / 600; pen.setTransform(s, 0, 0, s, 0, 0); type(heading, 34, 42, 23, { color: MINT, alpha: 0.85, room: 532 }); draw(); });
 }
-/** Rows of text in columns. `at` gives each column's position from 0 to 1. */
-function table({ x, y, w, h }, at, rows, size = tall ? 15 : 22, most = tall ? 28 : 52) {
-  const gap = Math.min(most, h / rows.length);
-  rows.forEach(({ cells, alpha = 1, colors = [], mark = 0 }, i) => {
-    const mid = y + gap * (i + 0.5);
-    fill(x - 8, mid - gap * 0.44, w + 16, gap * 0.88, MINT, mark * 0.13);
-    cells.forEach((text, c) => {
-      const right = c === cells.length - 1 && c > 0, next = right ? at[c - 1] + 0.12 : at[c + 1] ?? 1;
-      if (typeof text === "function") text(x + w * at[c], mid, gap);
-      else type(text, x + w * (right ? 1 : at[c]), mid, Math.min(size, gap * 0.62), { alpha, color: colors[c] ?? WHITE, align: right ? "right" : "left", room: w * (right ? 1 - next : next - at[c] - 0.02) });
-    });
-  });
-  return gap;
-}
-/** Small boxed words that wrap. Returns the middle of each one. */
-function chips(words, x, y, w, size, look) {
-  const start = x, high = size * 1.75, places = [];
-  words.forEach((word, i) => {
-    pen.font = `500 ${size}px ${FACE}`;
-    const wide = Math.max(size * 1.7, pen.measureText(word).width + size);
-    if (x + wide > start + w) { x = start; y += high + size * 0.5; }
-    const { alpha = 1, color = WHITE, from } = look(i), to = [x + wide / 2, y + high / 2], move = from ? ease(alpha) : 1;
-    const [cx, cy] = from ? [mix(from[0], to[0], move), mix(from[1], to[1], move)] : to;
-    pen.strokeStyle = css(color, 0.6 * alpha); pen.lineWidth = 1; pen.strokeRect(cx - wide / 2, cy - high / 2, wide, high);
-    type(word, cx, cy, size, { align: "center", alpha, color });
-    places.push(to); x += wide + size * 0.45;
-  });
-  return { places, bottom: y + high };
-}
-const few = (rows, keep, most = tall ? 5 : 7) => {
-  const from = rows.length <= most ? 0 : clamp(keep - (most >> 1), 0, rows.length - most);
-  return rows.map((row, i) => [row, i]).slice(from, from + most);
-};
 
-// The script. Each line is a subtitle, and `draw` shows what it describes.
+// The plates, in the order the film passes them: the companies, the order, the model's five, then two for each later chapter.
+const [COMPANIES, ORDER, SHEET, FOUND, SEATS, TIER, TOTAL, INSIDE, CHANGED, LEARNED, ERROR, WORDS, COMPARED] = [5, 6, 0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12];
+const ROUTE = [COMPANIES, ORDER, SHEET, FOUND, SEATS, TIER, TOTAL, INSIDE, CHANGED, LEARNED, ERROR, WORDS, COMPARED];
+const pixel = (n, x, y) => scene.on(scene.plates[n], x, y);
+const part = (n, x, y) => pixel(n, scene.plates[n].art.width * x, scene.plates[n].art.height * y);
+const beam = (from, to, lift, delay = 0, more = {}) => ({ path: curve(from, to, lift), delay, color: MINT, ...more });
+
+/**
+ * The script. Each line is a subtitle, with the plates in view and the beams that light up. `paint` says how the
+ * plates look: on(id) goes from 0 to 1 as that line starts, and during(id) from 0 to 1 while it lasts.
+ */
 function script() {
-  const q = priceOf(asked), last = q.tokens.length - 1, first = last - 8, v = (key, token = last) => value(q, key, token);
-  const product = sheet.products[asked.product], term = sheet.terms[asked.term], seats = plain(asked.seats), digits = q.tokens.slice(first + 1, first + 5);
-  const factors = v("all factors") / 10000, course = remember(`train ${csv}`, () => train(sheet.products));
-  const higher = Math.round(product.cents * 1.2 / 100) * 100 || product.cents + 100;
-  const other = (asked.product + 1) % sheet.products.length, later = (asked.term + 1) % sheet.terms.length;
-  const samples = [asked, { ...asked, seats: 10 }, { ...asked, term: later, seats: 1000 }, { ...asked, product: other }];
-  const strengthAt = (n) => 10 ** (n / 20 - 2), strict = 100;
-  return [
-    {
-      title: "A quote becomes tokens",
+  const q = quote, last = q.tokens.length - 1, first = last - 8, v = (key, token = last) => value(q, key, token);
+  const product = sheet.products[asked.product], term = sheet.terms[asked.term], seats = plain(asked.seats), client = CLIENTS[0].name;
+  const course = remember(`train ${csv}`, () => train(sheet.products)), off = 100 - v("found tier keep %"), all = sheet.products.length * sheet.terms.length * 9999;
+  const higher = higherPrice(), other = { ...asked, product: (asked.product + 1) % sheet.products.length }, many = sheet.products.length > 1;
+  const productRow = 1 + asked.product, termRow = 1 + sheet.products.length + asked.term, tierRow = 1 + sheet.products.length + sheet.terms.length + sheet.tiers.findLastIndex((t) => t.from <= asked.seats);
+  const row = (n) => pixel(SHEET, ...spots.row[n]), token = (i) => pixel(SHEET, ...spots.token[first + i]), orderRow = (i) => part(ORDER, 0.48, (110 + i * 66) / 417);
+  // One dot for each weight. How many are bright is exact; where they sit is only a picture.
+  const wide = Math.ceil(Math.sqrt(weights.total * 532 / 260)), size = 532 / wide, every = weights.total / weights.weights.length, chosen = Math.floor(Math.floor(weights.weights.length * 0.45) * every);
+  const dot = (i) => [34 + i % wide * size, 76 + Math.floor(i / wide) * size];
+  const near = { x: 0.27, y: 0.5, fit: [2.4, 3.6] };
+  const chapters = [
+    { title: "An order comes in", lines: [
+      { id: "seller", text: `${SELLER.name} sells staff scheduling software.`, view: [COMPANIES, ORDER], focus: COMPANIES },
+      { id: "client", text: `${client} wants to buy it: the ${product.name} plan, ${seats} seat${asked.seats === 1 ? "" : "s"}, on a ${term.name} contract.`, view: [COMPANIES, ORDER], focus: COMPANIES, beams: () => [beam(part(COMPANIES, 0.9, 0.7), part(ORDER, 0.04, 0.45), [0.4, 0.2, 0.8], 0.3)] },
+      { id: "vars", text: "The total depends on four things: the monthly price, the seats, the contract length and the discounts.", view: [ORDER] },
+      { id: "inside", text: "A transformer can work it out. That's the kind of AI model behind chatbots. Let's go inside one.", view: [ORDER, SHEET], focus: SHEET },
+    ] },
+    { title: "The order becomes tokens", lines: [
+      { id: "tokens", text: "First, the order is cut into small pieces called tokens. Every digit gets its own.", view: [ORDER, SHEET], focus: SHEET, beams: () => [[0, 0], [1, 1], [1, 2], [1, 3], [1, 4], [2, 6]].map(([from, to], i) => beam(orderRow(from), token(to), [0.3, 0.5 + i * 0.06, 0.8], 0.3 + i * 0.12, { strength: 0.6, width: 7 })) },
+      { id: "rows", text: "The rate card goes in too, one token for each row. The model sees nothing else.", view: [SHEET] },
+      { id: "numbers", text: `To the model, every token is a list of numbers. The ${product.name} row holds its place, ${asked.product + 1}, and its price in cents, ${plain(product.cents)}.`, view: [SHEET], zoom: near },
+      { id: "shared", text: `The word ${product.name} in the order also holds a ${asked.product + 1}. That shared number is how the two find each other.`, view: [SHEET], zoom: near, beams: () => [beam(token(0), row(productRow), [0, 0.1, 0.9], 0.6)] },
+    ] },
+    { title: "Attention heads look things up", lines: [
+      { id: "asks", text: `An attention head works like a lookup in a spreadsheet. The word ${product.name} asks every row: do you match me?`, view: [SHEET, FOUND], focus: SHEET, zoom: near, beams: () => sheet.products.map((_, i) => beam(token(0), row(1 + i), [0, 0.1, 0.9], 0.4 + i * 0.15, { strength: 0.35, width: 6 })) },
+      { id: "share", text: "Each row gets a share of the attention. Here the matching row gets 100%, and the others get 0%.", view: [SHEET, FOUND], focus: SHEET, zoom: near, beams: () => [beam(token(0), row(productRow), [0, 0.1, 0.9], -1)] },
+      { id: "price", text: `So the head brings back one number: ${dollars(product.cents)} a month.`, view: [SHEET, FOUND], focus: FOUND, beams: () => [beam(token(0), row(productRow), [0, 0.1, 0.9], -1), beam(row(productRow), part(FOUND, 0.2, 0.27), [0.2, 0.5, 1], 0.2)] },
+      { id: "term", text: `A second head does the same for the contract: ${months(term.months)}, at ${100 - term.off}% of the price.`, view: [SHEET, FOUND], focus: FOUND, beams: () => [beam(token(6), row(termRow), [0, 0.1, 0.9], 0.2), beam(row(termRow), part(FOUND, 0.1, 0.58), [0.2, 0.5, 1], 1)] },
+    ] },
+    { title: "Layers do the arithmetic", lines: [
+      { id: "gather", text: `A third head gathers the pieces in one place. Now the model holds ${seats} seat${asked.seats === 1 ? "" : "s"} at ${dollars(product.cents)}.`, view: [FOUND, SEATS], focus: SEATS, beams: () => [beam(part(FOUND, 0.8, 0.27), part(SEATS, 0.12, 0.34), [0.4, 0.5, 0.9], 0.2), beam(part(FOUND, 0.85, 0.87), part(SEATS, 0.12, 0.38), [0.4, -0.5, 0.9], 0.5)] },
+      { id: "times", text: `Next comes a layer. Heads look things up, and layers calculate: ${dollars(v("price × quantity"))} a month.`, view: [FOUND, SEATS], focus: SEATS },
+      { id: "tier", text: off ? `A fourth head finds the volume discount. For ${seats} seat${asked.seats === 1 ? "" : "s"}, that's ${plain(off)}% off.` : `A fourth head checks for a volume discount. For ${seats} seat${asked.seats === 1 ? "" : "s"}, there isn't one.`, view: [SEATS, TIER], focus: TIER, beams: () => [beam(row(tierRow), part(TIER, 0.12, 0.35), [0.4, 1.3, 1.8], 0.3)] },
+      { id: "total", text: `The last layer multiplies everything together: ${total(q.output)} for the whole contract.`, view: [TIER, TOTAL], focus: TOTAL, beams: () => [beam(part(SEATS, 0.9, 0.63), part(TOTAL, 0.02, 0.48), [0.6, 1.6, -0.8], 0.2), beam(part(TIER, 0.86, 0.63), part(TOTAL, 0.02, 0.5), [0.5, -0.7, 0.4], 0.4)] },
+      { id: "agree", text: "An ordinary calculator gives exactly the same amount.", view: [TOTAL] },
+    ] },
+    { title: "Weights are the stored numbers", tried: many ? "The order that reads this weight changes. The other one doesn't." : "The order reads this weight, so its total changes.",
+      knob: { label: `The ${product.name} price weight`, from: 1, min: Math.max(1, Math.round(product.cents * 0.5 / 100) * 100), max: Math.round(product.cents * 1.5 / 100) * 100 || 200, step: 1, at: ({ on, during }) => on("change") > 0.4 && during("calm") < BACK ? higher : product.cents, show: (n) => dollars(n) },
       lines: [
-        `A customer wants a quote: ${name()}.`,
-        "A transformer doesn't see a form. It reads a row of small pieces, called tokens.",
-        `The number of seats is split into digits: ${digits.slice(0, 3).join(", ")} and ${digits[3]}.`,
-        `The price sheet goes in first, with one token for each row. That makes ${last + 1} tokens in all.`,
-      ],
-      draw({ on }) {
-        const [a, b] = halves(), form = glass(a, "What you fill in", on(0)), read = glass(b, "What the model reads", on(1));
-        const gap = form.h / 3, spot = [0, 1, 2].map((i) => [form.x + form.w * 0.62, form.y + gap * (i + 0.5)]);
-        [["Product", product.name], ["Seats", seats], ["Term", term.name]].forEach(([label, text], i) => {
-          type(label, form.x, spot[i][1], tall ? 15 : 22, { color: MINT, alpha: on(0) * 0.8 });
-          pen.strokeStyle = css(MINT, 0.45 * on(0)); pen.lineWidth = 1; pen.strokeRect(form.x + form.w * 0.32, spot[i][1] - gap * 0.32, form.w * 0.68, gap * 0.64);
-          type(text, form.x + form.w * 0.36, spot[i][1], tall ? 18 : 28, { alpha: on(0), room: form.w * 0.6 });
-        });
-        const size = tall ? 14 : 20, source = (i) => i === 0 ? spot[0] : i < 6 ? spot[1] : spot[2];
-        type("Your question", read.x, read.y + size * 0.4, size * 0.85, { color: MINT, alpha: on(1) * 0.8 });
-        const { bottom } = chips(q.tokens.slice(first), read.x, read.y + size * 1.3, read.w, size, (i) => ({ alpha: clamp(on(1) * 2.2 - i * 0.12), from: source(i), color: i > 0 && i < 5 && on(2) > 0.5 ? MINT : WHITE }));
-        const rows = q.tokens.slice(0, first), shown = rows.length > 16 ? [...rows.slice(0, 15), `and ${rows.length - 15} more`] : rows, small = tall ? 11.5 : 17;
-        type("The price sheet", read.x, bottom + size, size * 0.85, { color: MINT, alpha: on(3) * 0.8 });
-        chips(shown, read.x, bottom + size * 1.8, read.w, small, (i) => ({ alpha: clamp(on(3) * 2.5 - i * 0.1) * 0.85 }));
-      },
-    },
-    {
-      title: "Every token is a list of numbers",
+        { id: "weights", text: `So what are weights? They are the numbers stored inside the model. This one has ${plain(weights.total)}, and most are zero.`, view: [INSIDE, CHANGED], focus: INSIDE },
+        { id: "change", text: `The ${product.name} price is one of them. Change it from ${dollars(product.cents)} to ${dollars(higher)}, and the total changes too.`, view: [INSIDE, CHANGED], focus: CHANGED, beams: () => [beam(part(INSIDE, (dot(chosen)[0] + 8) / 600, dot(chosen)[1] / 417), part(CHANGED, 0.04, 0.45), [0.4, 0.4, 0.8], 0.3, { color: RED })] },
+        { id: "wall", text: `Here are all ${plain(all)} quotes this model can give, one point for each. Red ones read the weight we changed.`, view: [], wall: "red" },
+        { id: "calm", text: many ? "The rest never looked at that weight, so they stay right. Put it back, and every quote is right again." : "Put the weight back, and every quote is right again.", view: [], wall: "back" },
+      ] },
+    { title: "How a chatbot gets its weights", tried: "With more rounds, the guesses move closer to the real prices.",
+      knob: { label: "Rounds of training", from: 1, min: 0, max: ROUNDS, step: 1, at: ({ during }) => Math.round(ROUNDS * (0.2 * during("guess") + 0.8 * ease(during("rounds") * 1.3))), show: (n) => `${plain(n)} of ${ROUNDS}` },
       lines: [
-        "You see words. The model holds only numbers.",
-        `The ${product.name} row holds its place in the list, ${asked.product + 1}, and its price in cents, ${plain(product.cents)}.`,
-        `The word "${product.name}" in your question also holds ${asked.product + 1}. That is how the two will find each other.`,
-        "Each list has empty places too. The next steps fill them in.",
-      ],
-      draw({ on }) {
-        const [a, b] = halves(), left = glass(a, "What you see", on(0)), right = glass(b, "What the model holds", on(0));
-        const rows = few(sheet.products, asked.product, tall ? 4 : 5), hit = (i) => i === asked.product;
-        table({ ...left, h: left.h * 0.74 }, [0, 0.6], rows.map(([p, i]) => ({ cells: [p.name, dollars(p.cents)], alpha: on(0) * (hit(i) ? 1 : 0.6), mark: hit(i) ? on(1) : 0 })));
-        type(`"${product.name}, please"`, left.x, left.y + left.h * 0.9, tall ? 16 : 24, { alpha: on(0), color: on(2) > 0.5 ? MINT : WHITE, room: left.w });
-        const seen = (i) => on(0) * (hit(i) ? 1 : 0.6);
-        table({ ...right, h: right.h * 0.74 }, [0, 0.36, 0.62], rows.map(([p, i]) => ({ cells: [`${p.name} row`, `place ${i + 1}`, `price ${plain(p.cents)}`], alpha: seen(i), mark: hit(i) ? on(1) : 0, colors: [WHITE, hit(i) && on(2) > 0.5 ? MINT : WHITE] })));
-        table({ ...right, y: right.y + right.h * 0.8, h: right.h * 0.2 }, [0, 0.36, 0.62], [{ cells: [`"${product.name}"`, `place ${asked.product + 1}`, on(3) > 0.5 ? "price: empty" : ""], alpha: on(2), mark: on(2), colors: [WHITE, MINT] }]);
-      },
-    },
-    {
-      title: "Attention is a lookup",
-      tried: "The stricter the match, the closer the answer gets to one exact row.",
-      knob: { label: "How strict is the match?", min: 0, max: 100, step: 1, at: ({ during }) => strict - 58 * ease(during(3) * 2.5) + 58 * ease(during(4) * 2.5), show: (n) => n >= 100 ? "Strict, as in this model" : `Softer: strength ${strengthAt(n) < 1 ? strengthAt(n).toFixed(2) : plain(Math.round(strengthAt(n)))}, not 1,000` },
-      lines: [
-        `In a spreadsheet you look up "${product.name}" and get one price back.`,
-        "An attention head does the same job by scoring every row. The closer a row's number is to yours, the higher its score.",
-        `The scores then become shares of 100%. Here the best row takes everything, so the head reads ${dollars(product.cents)}.`,
-        "Make the match less strict and the shares spread out. The answer becomes a blend of several prices.",
-        "Chatbots often blend like this, which helps with language. A price needs one exact row.",
-      ],
-      draw({ on, during, knob }) {
-        const [a, b] = halves(), left = glass(a, "A spreadsheet lookup", on(0)), right = glass(b, "An attention head", on(1));
-        const rows = few(sheet.products, asked.product, tall ? 5 : 6), { scores, shares } = match(asked.product, sheet.products.length, strengthAt(knob));
-        const step = during(0) < 0.85 ? Math.min(Math.floor(during(0) * 1.4 * rows.length), rows.findIndex(([, i]) => i === asked.product)) : rows.findIndex(([, i]) => i === asked.product);
-        type(`=XLOOKUP("${product.name}", Product, Price)`, left.x, left.y + left.h * 0.05, tall ? 14 : 21, { alpha: on(0), room: left.w });
-        const body = (p) => ({ ...p, y: p.y + p.h * 0.13, h: p.h * 0.7 }), foot = (p) => p.y + p.h * 0.92;
-        table(body(left), [0, 0.6], rows.map(([p, i], r) => ({ cells: [p.name, dollars(p.cents)], alpha: on(0) * (i === asked.product ? 1 : 0.55), mark: r === step ? 1 : 0 })));
-        type(`Answer: ${dollars(product.cents)}`, left.x, foot(left), tall ? 17 : 27, { alpha: on(0) * ease(during(0) * 3 - 2) });
-        const head = right.y + right.h * 0.05, small = tall ? 13 : 18;
-        type("Row", right.x, head, small, { color: MINT, alpha: on(1) * 0.8 }); type("Score", right.x + right.w * 0.34, head, small, { color: MINT, alpha: on(1) * 0.8 }); type("Share", right.x + right.w * 0.6, head, small, { color: MINT, alpha: on(2) * 0.8 });
-        table(body(right), [0, 0.34, 0.6, 0.6], rows.map(([p, i]) => ({
-          alpha: on(1) * (0.5 + 0.5 * Math.max(shares[i], i === asked.product ? 1 : 0)), mark: shares[i] * on(2),
-          cells: [p.name, scores[i] === 0 ? "0" : Math.abs(scores[i]) < 10 ? scores[i].toFixed(2) : plain(Math.round(scores[i])), (x, y, gap) => fill(x, y - gap * 0.2, right.w * 0.22 * shares[i] * on(2), gap * 0.4, MINT, 0.8), on(2) > 0.5 ? `${(shares[i] * 100).toFixed(shares[i] > 0.9995 || shares[i] < 0.0005 ? 0 : 1)}%` : ""],
-        })));
-        const blend = shares.reduce((sum, s, i) => sum + s * sheet.products[i].cents, 0), exact = Math.abs(blend - product.cents) < 0.5;
-        type(`${exact ? "Answer" : "Blended answer"}: ${dollars(blend)}`, right.x, foot(right), tall ? 17 : 27, { alpha: on(2), color: exact ? WHITE : RED, room: right.w });
-      },
-    },
-    {
-      title: "Four heads, four lookups",
-      tried: "The highest line at this number of seats wins.",
-      knob: { label: "Seats", from: 3, min: 1, max: () => Math.min(9999, Math.max(300, asked.seats * 2)), step: 1, at: () => asked.seats, show: (n) => `${plain(n)} seat${n === 1 ? "" : "s"}` },
-      lines: [
-        "This model has four attention heads, and each one has a single job. The first two find your product and your term.",
-        `The third gathers your question. It gives all 8 pieces an equal share, 12.5% each, then multiplies by 8 to get back the full ${seats} seats.`,
-        "The fourth finds the volume tier.",
-        "It turns every tier into a line. The lines cross where a new tier starts, and the highest line wins.",
-        `At ${seats} seats, that is the ${plain(sheet.tiers.findLast((t) => t.from <= asked.seats).from)}+ tier. Move the seats to see the winner change.`,
-      ],
-      draw({ on, knob }) {
-        const chart = on(3), pane = tall ? { x: 0, y: 0, w: 400, h: 490 } : { x: 0, y: 0, w: 1200, h: high };
-        const box = glass(pane, chart > 0.5 ? "How the fourth head picks a volume tier" : "What each head reads", on(0));
-        if (chart < 1) {
-          const lanes = [["Find the product", first, 0, 0], ["Find the term", first + 6, 1, 0], ["Collect the question", last, 2, 1], ["Find the volume tier", last, 3, 2]], gap = box.h / 4;
-          lanes.forEach(([label, token, head, line], i) => {
-            const alpha = on(line) * (1 - chart), y = box.y + gap * (i + (tall ? 0.24 : 0.36)), shares = q.attention[token][head], size = tall ? 15 : 22;
-            const x = tall ? box.x : box.x + 250, w = tall ? box.w : 640, cell = w / q.tokens.length;
-            type(label, box.x, y, size, { alpha });
-            // A token can read only itself and what came before it, so later places stay empty.
-            q.tokens.forEach((_, n) => {
-              const share = shares[n] ?? 0;
-              const top = tall ? y + 16 : y - 17, high = tall ? 26 : 34, lit = share > 0.001 ? clamp(alpha * 2 - n / shares.length) : 0;
-              fill(x + n * cell + 1, top, cell - 2, high, MINT, 0.09 * alpha); fill(x + n * cell + 1, top, cell - 2, high, MINT, lit * (0.35 + 0.6 * share));
-            });
-            const reads = shares.flatMap((share, n) => share > 0.001 ? [n] : []);
-            const text = reads.length > 1 ? `${reads.length} pieces, ${plain(shares[reads[0]] * 100)}% each` : `${q.tokens[reads[0]]}, ${plain(shares[reads[0]] * 100)}%`;
-            type(text, box.x + box.w, y, size, { align: "right", alpha, color: MINT, room: tall ? 190 : 230 });
-            if (!tall && i === 0) { type("price sheet", x, y + 36, 16, { alpha: 0.7 * alpha }); type("your question", x + first * cell, y + 36, 16, { alpha: 0.7 * alpha }); }
-          });
-        }
-        if (chart > 0) {
-          const most = this.knob.max(), row = (t) => sheet.products.length + sheet.terms.length + 1 + t;
-          const line = (t, n) => n * value(q, "tier slope", row(t)) + value(q, "tier offset", row(t));
-          const now = sheet.tiers.map((_, t) => line(t, knob)), win = now.indexOf(Math.max(...now)), lead = Math.max(...sheet.tiers.map((_, t) => line(t, most)));
-          const low = -Math.max(lead * 0.35, 20), g = { x: box.x, y: box.y + (tall ? 70 : 10), w: tall ? box.w - 44 : box.w * 0.68, h: box.h - (tall ? 100 : 45) };
-          const px = (n) => g.x + n / most * g.w, py = (s) => g.y + g.h * (1 - (s - low) / (lead - low));
-          pen.save(); pen.beginPath(); pen.rect(g.x, g.y - 4, g.w + 2, g.h + 6); pen.clip();
-          sheet.tiers.forEach((t, i) => {
-            pen.strokeStyle = css(i === win ? WHITE : MINT, chart * (i === win ? 1 : 0.4)); pen.lineWidth = i === win ? 3 : 1.5;
-            pen.beginPath(); pen.moveTo(px(0), py(line(i, 0))); pen.lineTo(px(most * chart), py(line(i, most * chart))); pen.stroke();
-          });
-          fill(px(knob) - 0.75, g.y, 1.5, g.h, WHITE, 0.6 * chart);
-          pen.fillStyle = css(WHITE, chart); pen.beginPath(); pen.arc(px(knob), py(now[win]), tall ? 5 : 7, 0, 7); pen.fill();
-          pen.restore();
-          fill(g.x, g.y + g.h, g.w, 1, MINT, 0.5 * chart);
-          const small = tall ? 13 : 17;
-          let above = -99;
-          sheet.tiers.map((t, i) => [t, i, py(line(i, most))]).sort((m, n) => m[2] - n[2]).forEach(([t, i, y]) => {
-            if (y > g.y + g.h - 8 || y - above < small) return;
-            above = y; type(`${plain(t.from)}+`, g.x + g.w + 8, y, small, { alpha: chart * (i === win ? 1 : 0.8), color: i === win ? WHITE : MINT });
-          });
-          sheet.tiers.forEach((t, i) => { if (i && t.from < most * 0.92 && t.from > most * 0.04) { fill(px(t.from), g.y + g.h, 1, 6, MINT, chart); type(plain(t.from), px(t.from), g.y + g.h + 18, small, { align: "center", alpha: 0.85 * chart }); } });
-          type("0", g.x, g.y + g.h + 18, small, { alpha: 0.85 * chart }); type(`${plain(most)} seats`, g.x + g.w, g.y + g.h + 18, small, { align: "right", alpha: 0.85 * chart });
-          const tier = sheet.tiers[win], side = tall ? { x: box.x, y: box.y + 14 } : { x: box.x + box.w * 0.77, y: box.y + box.h * 0.36 };
-          type(`${plain(tier.from)}+ tier wins`, side.x, side.y, tall ? 20 : 32, { alpha: chart }); type(`${tier.off}% off every seat`, side.x, side.y + (tall ? 26 : 42), tall ? 15 : 22, { alpha: chart, color: MINT });
-        }
-      },
-    },
-    {
-      title: "Layers do the arithmetic",
-      lines: [
-        "Next, the feed-forward layers multiply what the heads found. Finance would write the same thing as one formula.",
-        `Price times seats: ${dollars(v("quote price"))} × ${seats} is ${dollars(v("price × quantity"))} a month.`,
-        `The term is ${months(term.months)} at ${100 - term.off}% of the price, and the volume tier is ${plain(v("found tier keep %"))}%. Together, that equals ${months(factors)} at full price.`,
-        `The last layer multiplies the two: ${total(q.output)}. An ordinary calculator gives exactly the same amount.`,
-      ],
-      draw({ on }) {
-        const [a, b] = halves(), left = glass(a, "The formula", on(0)), right = glass(b, "The model's = token, block by block", on(0)), lit = (i) => on(i) * (1 - 0.45 * (i < 3 ? on(i + 1) : 0));
-        table({ ...left, h: left.h * 0.78 }, [0, 0.55], [
-          { cells: ["Price a month", dollars(product.cents)], mark: lit(1) }, { cells: ["× Seats", seats], mark: lit(1) }, { cells: ["× Months", plain(term.months)], mark: lit(2) },
-          { cells: [`× Term, ${term.off}% off`, `${100 - term.off}%`], mark: lit(2) }, { cells: ["× Volume tier", `${plain(v("found tier keep %"))}%`], mark: lit(2) },
-        ].map((r) => ({ ...r, alpha: on(0) })));
-        type(`= ${total(q.expected)}`, left.x, left.y + left.h * 0.92, tall ? 20 : 32, { alpha: on(3) });
-        const step = (block, label, text, i) => ({ cells: [block, label, text], alpha: on(i), mark: lit(i), colors: [MINT] });
-        table({ ...right, h: right.h * 0.78 }, [0, 0.24, 0.62], [
-          step("Block 2", "Price × seats", dollars(v("price × quantity")), 1), step("Block 2", "Term", months(v("months × term keep %") / 100), 2),
-          step("Block 3", "Volume tier", `${plain(v("found tier keep %"))}%`, 2), step("Block 3", "All factors", months(factors), 2), step("Block 4", "Total", total(q.output), 3),
-        ]);
-        type(total(q.output), right.x, right.y + right.h * 0.92, tall ? 20 : 32, { alpha: on(3) });
-      },
-    },
-    {
-      title: "A weight is a stored number",
-      tried: "The red quotes read the weight you changed. The white ones don't.",
-      knob: { label: `The ${product.name} price weight`, from: 1, min: Math.max(1, Math.round(product.cents * 0.5 / 100) * 100), max: Math.round(product.cents * 1.5 / 100) * 100 || 200, step: 1, at: ({ on }) => on(1) > 0.4 ? higher : product.cents, show: (n) => dollars(n) },
-      lines: [
-        `This model has ${plain(weights.total)} weights, most of them zero: numbers it keeps between quotes. One of them is the ${product.name} price.`,
-        `Change that one number from ${dollars(product.cents)} to ${dollars(higher)}, and every ${product.name} quote changes.`,
-        sheet.products.length > 1 ? `Quotes for ${sheet.products[other].name} stay the same, because they never read that weight.` : "Every quote that reads the weight is affected.",
-        "Try your own number. The Break it tab lets you change any weight and check every quote.",
-      ],
-      draw({ on, knob }) {
-        const [a, b] = halves(), left = glass(a, "The model as calculated", on(0)), right = glass(b, "The same model, one weight changed", on(1));
-        const cents = Math.round(knob), rows = sheet.products.length > 1 ? samples : samples.slice(0, 3), changed = on(1) > 0.01 ? changedPrices(rows, cents) : rows.map(priceOf);
-        const show = (box, number, results, alpha, line) => {
-          type(`${product.name} price weight`, box.x, box.y + box.h * 0.06, tall ? 14 : 20, { alpha, color: MINT });
-          type(dollars(number), box.x + box.w, box.y + box.h * 0.06, tall ? 20 : 32, { alpha, align: "right", color: number === product.cents ? WHITE : RED });
-          table({ ...box, y: box.y + box.h * 0.2, h: box.h * 0.8 }, [0, 0.56], results.map((r, i) => ({ cells: [name(rows[i]), total(r.output)], alpha: alpha * (i === 3 && line ? 0.5 + 0.5 * on(2) : 1), mark: i === 3 ? on(2) : 0, colors: [WHITE, r.right ? WHITE : RED] })), tall ? 14 : 20);
-        };
-        show(left, product.cents, rows.map(priceOf), on(0)); show(right, cents, changed, on(1), true);
-      },
-    },
-    {
-      title: "Where weights come from",
-      tried: "With more rounds, the guesses move closer to the real prices.",
-      knob: { label: "Rounds of training", from: 1, min: 0, max: ROUNDS, step: 1, at: ({ during }) => Math.round(ROUNDS * (0.04 * during(1) + 0.16 * during(2) + 0.8 * ease(during(3)))), show: (n) => `${plain(n)} of ${ROUNDS}` },
-      lines: [
-        "These weights were calculated from the price sheet. A chatbot has no such sheet for language, so its weights are learned.",
-        "Here is learning in miniature. The prices start as random guesses, and the model sees only past orders and their totals.",
-        "For each order it guesses the total, measures the error, and moves every price a little to make the error smaller.",
-        `After ${ROUNDS} rounds, the average error on new orders falls from ${money(course.rounds[0].error)} to ${money(course.rounds[ROUNDS].error)}.`,
-        "Nobody typed those prices in. Learned weights usually end up close, not exact, so they need testing.",
-      ],
-      draw({ on, knob }) {
-        const [a, b] = halves(), left = glass(a, "Prices the model has learned", on(0)), right = glass(b, "Average error on new orders", on(1));
-        const now = course.rounds[Math.round(knob)], top = Math.max(...course.truth, ...course.rounds[0].w) * 1.05, gap = left.h * 0.76 / course.truth.length, size = tall ? 14 : 20;
-        course.truth.forEach((truth, i) => {
-          const y = left.y + gap * (i + 0.5), x = left.x + left.w * 0.26, w = left.w * 0.5;
-          type(course.names[i], left.x, y, size, { alpha: on(0), room: left.w * 0.24 });
-          fill(x, y - gap * 0.2, w * clamp(now.w[i] / top), gap * 0.4, MINT, 0.65 * on(1)); fill(x + w * truth / top - 1, y - gap * 0.36, 2.5, gap * 0.72, WHITE, on(0));
-          type(on(1) > 0.5 ? money(now.w[i]) : money(truth), left.x + left.w, y, size, { align: "right", alpha: on(0) });
-        });
-        const bought = now.order.flatMap((n, i) => n ? [`${n} ${course.names[i]}`] : []).join(", ");
-        type(on(1) > 0.5 ? `Order: ${bought}` : "White marks show the real prices.", left.x, left.y + left.h * 0.84, size * 0.95, { alpha: on(0), room: left.w });
-        type(`Guess ${money(now.guess)}, real total ${money(now.total)}`, left.x, left.y + left.h * 0.96, size * 0.95, { alpha: on(1), color: MINT, room: left.w });
-        const g = { x: right.x, y: right.y + right.h * 0.16, w: right.w, h: right.h * 0.7 }, high = course.rounds[0].error;
-        const at = (r) => [g.x + g.w * r / ROUNDS, g.y + g.h * (1 - course.rounds[r].error / high)];
-        fill(g.x, g.y + g.h, g.w, 1, MINT, 0.5 * on(1));
-        pen.strokeStyle = css(MINT, on(1)); pen.lineWidth = 2.5; pen.beginPath();
-        for (let r = 0; r <= Math.round(knob); r++) pen.lineTo(...at(r));
-        pen.stroke(); pen.fillStyle = css(WHITE, on(1)); pen.beginPath(); pen.arc(...at(Math.round(knob)), tall ? 4 : 6, 0, 7); pen.fill();
-        type(money(now.error), right.x, right.y + right.h * 0.05, tall ? 20 : 32, { alpha: on(1) });
-        type(`round ${plain(Math.round(knob))}`, right.x + right.w, right.y + right.h * 0.05, size, { align: "right", alpha: 0.8 * on(1) });
-        type("0", g.x, g.y + g.h + size, size * 0.85, { alpha: 0.8 * on(1) }); type(`${ROUNDS} rounds`, g.x + g.w, g.y + g.h + size, size * 0.85, { align: "right", alpha: 0.8 * on(1) });
-      },
-    },
-    {
-      title: "What this means for your work",
-      lines: [
-        "A chatbot uses the same parts: tokens, attention heads, layers and weights. It just has far more of them.",
-        "It also gives a different kind of answer. This model returns one number. A chatbot picks the next piece of text, again and again.",
-        "Every quote here can be checked. Nobody can check every sentence a chatbot might write, so a wrong price can look just as sure as a right one.",
-        "So let a chatbot read the request, and let a calculator work out the price.",
-      ],
-      draw({ on }) {
-        const [a, b] = halves(), count = plain(sheet.products.length * sheet.terms.length * 9999);
-        const list = (pane, heading, rows) => {
-          const box = glass(pane, heading, on(0)), gap = box.h / 5;
-          rows.forEach(([label, text, line], i) => {
-            const y = box.y + gap * (i + 0.5);
-            fill(box.x - 8, y - gap * 0.44, box.w + 16, gap * 0.88, MINT, 0.13 * on(line) * (line < 3 ? 1 - on(line + 1) : 1));
-            type(label, box.x, y, tall ? 13 : 19, { alpha: on(line) * 0.85, color: MINT, room: box.w * 0.27 }); type(text, box.x + box.w * 0.3, y, tall ? 15 : 22, { alpha: on(line), room: box.w * 0.7 });
-          });
-        };
-        list(a, "This price model", [["Weights", `${plain(weights.total)}, calculated`, 0], ["Attention", "Reads the exact row", 0], ["Answer", "One number", 1], ["Checking", `All ${count} quotes`, 2], ["Good for", "Seeing how it works", 3]]);
-        list(b, "A chatbot", [["Weights", "Far more, learned from text", 0], ["Attention", "Often blends many tokens", 0], ["Answer", "The next piece of text", 1], ["Checking", "Only a sample", 2], ["Good for", "Reading the request", 3]]);
-      },
-    },
+        { id: "learn", text: "We calculated these weights from the rate card. There is no rate card for language, so a chatbot has to learn its weights.", view: [LEARNED, ERROR], focus: LEARNED },
+        { id: "guess", text: "Learning starts with random numbers. The model makes a guess, measures the error, and moves each weight a little.", view: [LEARNED, ERROR], focus: LEARNED },
+        { id: "rounds", text: `Here it learns prices from past orders. In ${ROUNDS} rounds, the average error falls from ${money(course.rounds[0].error)} to ${money(course.rounds[ROUNDS].error)}.`, view: [LEARNED, ERROR], focus: ERROR },
+        { id: "close", text: "Learned weights usually end up close, not exact.", view: [LEARNED, ERROR], focus: LEARNED },
+      ] },
+    { title: "The same parts in a chatbot", lines: [
+      { id: "it", text: "In a chatbot, heads connect words. To make sense of “it” here, a head can look back to “order”.", view: [WORDS, COMPARED], focus: WORDS },
+      { id: "same", text: "The rest is the same: tokens, layers and weights, often billions of them.", view: [WORDS, COMPARED], focus: COMPARED },
+      { id: "likely", text: "But a chatbot writes likely words, one piece at a time. A wrong price can sound as sure as a right one.", view: [WORDS, COMPARED], focus: COMPARED },
+      { id: "advice", text: "So let the chatbot read the request, and let a calculator work out the price.", view: [COMPARED] },
+    ] },
   ];
+  const rowKind = (n) => n <= sheet.products.length ? 0 : n <= sheet.products.length + sheet.terms.length ? 1 : 2, ids = [productRow, termRow, tierRow];
+  const paint = [
+    [COMPANIES, ({ on }) => sheetOf(COMPANIES, "Seller", () => {
+      type(SELLER.name, 34, 92, 42, { room: 532 }); type(SELLER.about, 34, 140, 23, { alpha: 0.75, room: 532 });
+      const a = on("client"); fill(34, 196, 532 * a, 1, MINT, 0.5);
+      type("Client", 34, 240, 23, { color: MINT, alpha: 0.85 * a }); type(client, 34, 290, 42, { alpha: a, room: 532 }); type("Wants every ward on one schedule.", 34, 338, 23, { alpha: 0.75 * a, room: 532 });
+    })],
+    [ORDER, ({ on }) => sheetOf(ORDER, "The order", () => {
+      const a = on("client"), b = on("vars");
+      [["Plan", product.name, "sets the monthly price"], ["Seats", seats, "set the volume discount"], ["Contract", term.name, "sets months and discount"]].forEach(([label, text, why], i) => {
+        const y = 110 + i * 66; fill(24, y - 29, 552, 58, MINT, 0.12 * b);
+        type(label, 34, y, 23, { color: MINT, alpha: a }); type(text, 144, y, 32, { alpha: a, room: 150 }); type(why, 566, y, 22, { alpha: 0.85 * b * (1 - on("tokens")), align: "right", room: 262 });
+      });
+      fill(34, 296, 532, 1, MINT, 0.5 * a); type("Total", 34, 350, 28, { color: MINT, alpha: a }); type("?", 566, 350, 58, { alpha: a, align: "right" });
+    })],
+    [SHEET, ({ on }) => {
+      const cut = on("tokens"), rows = on("rows"), numbers = on("numbers") * (1 - on("asks")), sharing = on("share") * (1 - on("price"));
+      const lit = [Math.max(on("numbers"), 0), on("term"), on("tier")];
+      paintPlate(SHEET, {
+        token: (i) => clamp(cut * 3 - i * 0.22), row: (n) => clamp(rows * 3 - n * 0.14), lit: (n) => n === ids[rowKind(n)] ? lit[rowKind(n)] : 0,
+        band: (n) => n === productRow ? Math.max(numbers, on("share")) * (1 - on("term")) : n === termRow ? on("term") * (1 - on("gather")) : n === tierRow ? on("tier") * (1 - on("total")) : 0,
+        label: (n) => rowKind(n) > 0 ? null : numbers > 0.5 ? `${n} | ${plain(sheet.products[n - 1].cents)}` : sharing > 0.5 ? `${plain(q.attention[first][0][n] * 100)}%` : null,
+        head: numbers > 0.5 ? "place | cents" : sharing > 0.5 ? "share" : "",
+        under: (i) => i === 0 && on("shared") > 0.3 && on("asks") < 0.5 ? `holds ${asked.product + 1}` : "",
+      });
+    }],
+    [FOUND, ({ on }) => { const a = [on("price"), on("term"), on("gather")]; paintPlate(FOUND, { part: (i) => a[i] }); }],
+    [SEATS, ({ on }) => { const a = [on("gather"), on("times")]; paintPlate(SEATS, { part: (i) => a[i] }); }],
+    [TIER, ({ on }) => { const a = [on("tier"), on("total")]; paintPlate(TIER, { part: (i) => a[i] }); }],
+    [TOTAL, ({ on }) => { const a = on("total"); paintPlate(TOTAL, { part: () => a }); }],
+    [INSIDE, ({ on }) => sheetOf(INSIDE, `${plain(weights.total)} weights`, () => {
+      const a = on("weights");
+      for (let i = 0, k = 0; i < weights.total; i++) {
+        const bright = i === Math.floor(k * every), [x, y] = dot(i);
+        if (bright) k++;
+        if (i === chosen) { const c = on("change"); fill(x - 5 * c, y - 5 * c, size * 0.7 + 10 * c, size * 0.7 + 10 * c, c > 0.4 ? RED : WHITE, 1); } else fill(x, y, size * 0.6, size * 0.6, bright ? WHITE : MINT, bright ? a : 0.16);
+      }
+      type(`The ${plain(weights.weights.length)} bright ones aren't zero.`, 34, 378, 23, { alpha: a, room: 532 });
+    })],
+    [CHANGED, ({ on, knob }) => sheetOf(CHANGED, "Change one weight", () => {
+      const a = on("change"), cents = Math.round(knob(4)), rows = many ? [asked, other] : [asked], before = rows.map(priceOf), after = a > 0.01 ? changedPrices(rows, cents) : before;
+      type("Before", 380, 84, 21, { align: "right", color: MINT, alpha: 0.85 }); type("After", 566, 84, 21, { align: "right", color: MINT, alpha: 0.85 * a });
+      const lines = [[`${product.name} price weight`, dollars(product.cents), dollars(cents), cents !== product.cents], ...rows.map((r, i) => [i ? `Same order, ${sheet.products[r.product].name}` : `This order, ${product.name}`, total(before[i].output), total(after[i].output), !after[i].right])];
+      lines.forEach(([label, x, y2, red], i) => {
+        const y = 134 + i * 84; fill(24, y - 36, 552, 72, red ? RED : MINT, (red ? 0.14 : 0.08) * a);
+        type(label, 34, y, 21, { room: 185 }); type(x, 380, y, 24, { align: "right", room: 150 }); type(y2, 566, y, 26, { align: "right", alpha: a, color: red ? RED : WHITE, room: 172 });
+      });
+    })],
+    [LEARNED, ({ on, knob }) => sheetOf(LEARNED, "Learning prices from past orders", () => {
+      const now = course.rounds[knob(5)], a = on("guess"), high = Math.max(...course.truth, ...course.rounds[0].w) * 1.05, gap = 250 / course.truth.length;
+      course.truth.forEach((truth, i) => {
+        const y = 74 + gap * (i + 0.5); type(course.names[i], 34, y, 23, { room: 125 });
+        fill(170, y - gap * 0.2, 280 * clamp(now.w[i] / high), gap * 0.4, MINT, 0.65 * a); fill(170 + 280 * truth / high - 1.5, y - gap * 0.36, 3, gap * 0.72, WHITE, 1);
+        type(a > 0.5 ? money(now.w[i]) : money(truth), 566, y, 23, { align: "right", room: 105 });
+      });
+      type("White marks show the real prices.", 34, 346, 21, { alpha: 0.8 }); type(`This order: guess ${money(now.guess)}, real total ${money(now.total)}`, 34, 380, 21, { alpha: a, color: MINT, room: 532 });
+    })],
+    [ERROR, ({ on, knob }) => sheetOf(ERROR, "Average error on new orders", () => {
+      const round = knob(5), a = on("guess"), high = course.rounds[0].error, at = (r) => [34 + 532 * r / ROUNDS, 340 - 200 * course.rounds[r].error / high];
+      type(money(course.rounds[round].error), 34, 96, 42, { alpha: a }); type(`round ${plain(round)} of ${ROUNDS}`, 566, 96, 23, { align: "right", alpha: 0.85 * a });
+      fill(34, 340, 532, 1.5, MINT, 0.6);
+      pen.strokeStyle = css(MINT, a); pen.lineWidth = 3; pen.beginPath(); for (let r = 0; r <= round; r++) pen.lineTo(...at(r)); pen.stroke();
+      pen.fillStyle = css(WHITE, a); pen.beginPath(); pen.arc(...at(round), 7, 0, 7); pen.fill();
+      type("First guess", 34, 372, 21, { alpha: 0.8 }); type("More practice", 566, 372, 21, { alpha: 0.8, align: "right" });
+    })],
+    [WORDS, ({ on }) => sheetOf(WORDS, "Attention between words", () => {
+      const words = ["The", "client", "signed", "the", "order", "so", "it", "starts", "Monday"], a = on("it"), size = 27, places = [];
+      let x = 34, y = 200;
+      words.forEach((word) => { pen.font = `500 ${size}px ${FACE}`; const w = pen.measureText(word).width; if (x + w > 566) { x = 34; y += 104; } places.push([x + w / 2, y, w]); x += w + 21; });
+      const [from, to] = [places[6], places[4]];
+      fill(to[0] - to[2] / 2 - 8, to[1] - 24, to[2] + 16, 48, MINT, 0.28 * a); fill(from[0] - from[2] / 2 - 8, from[1] - 24, from[2] + 16, 48, MINT, 0.28 * a);
+      words.forEach((word, i) => type(word, places[i][0], places[i][1], size, { align: "center", alpha: i === 4 || i === 6 ? 1 : 0.7 }));
+      const link = (i, strength) => { const p = places[i], top = Math.min(p[1], from[1]) - 90; pen.strokeStyle = css(MINT, strength * a); pen.lineWidth = 1 + 4 * strength; pen.beginPath(); pen.moveTo(from[0], from[1] - 26); pen.bezierCurveTo(from[0], top, p[0], top, p[0], p[1] - 26); pen.stroke(); };
+      link(4, 0.95); link(1, 0.25); link(2, 0.12);
+      type("An illustration, not a measurement.", 34, 380, 21, { alpha: 0.75 });
+    })],
+    [COMPARED, ({ on }) => sheetOf(COMPARED, "Side by side", () => {
+      const a = on("same"), b = on("likely"), c = on("advice");
+      type("This model", 330, 84, 21, { align: "right", color: MINT, alpha: 0.85 * a }); type("A chatbot", 566, 84, 21, { align: "right", color: MINT, alpha: 0.85 * a });
+      [["Weights", plain(weights.total), "often billions", a], ["Set by", "calculation", "training", a], ["Answer", "one number", "likely words", b], ["Mistakes", "easy to check", "can sound right", b]].forEach(([label, x, y2, alpha], i) => {
+        const y = 126 + i * 50; fill(24, y - 23, 552, 46, MINT, 0.12 * alpha * (i > 1 ? 1 : 1 - b)); type(label, 34, y, 23, { color: MINT, alpha }); type(x, 330, y, 24, { align: "right", alpha }); type(y2, 566, y, 24, { align: "right", alpha });
+      });
+      fill(24, 316, 552, 76, MINT, 0.22 * c); type("Chatbot: reads the request", 38, 338, 25, { alpha: c, room: 520 }); type("Calculator: works out the price", 38, 370, 25, { alpha: c, room: 520 });
+    })],
+  ];
+  return { chapters, paint };
 }
+/** How far into its line the changed weight goes back. */
+const BACK = 0.55;
+const higherPrice = () => { const { cents } = sheet.products[asked.product]; return Math.round(cents * 1.2 / 100) * 100 || cents + 100; };
 
 // The timeline
-const FADE = 1.1;
+const FADE = 0.9;
 function writeFilm() {
-  const place = film.chapters.length ? spotNow() : null;
+  const place = film.chapters.length ? spotNow() : null, { chapters, paint } = script();
   let t = 0;
-  film.chapters = script().map((c) => {
-    const lines = c.lines.map((text) => { const start = t; t += Math.max(4, text.split(" ").length * 0.36 + 1.4); return { text, start, end: t }; });
+  film.lines = {};
+  film.chapters = chapters.map((c) => {
+    const lines = c.lines.map((line) => { const start = t; t += Math.max(3.2, line.text.split(" ").length * 0.29 + 1); return film.lines[line.id] = { ...line, start, end: t }; });
     return { ...c, lines, start: lines[0].start, end: t };
   });
+  film.paint = paint.map(([plate, draw]) => ({ plate, draw, seen: null, at: 0 }));
   film.end = t;
-  // A new quote changes the length of some lines, so stay at the same place in the story.
+  film.shown = null;
+  // A new order changes the length of some lines, so stay at the same place in the story.
   if (place) { const l = film.chapters[place.c].lines[place.l]; film.t = mix(l.start, l.end, place.part); }
 }
 function spotNow() {
@@ -363,34 +238,82 @@ function spotNow() {
   return { c, l, part: clamp((film.t - lines[l].start) / (lines[l].end - lines[l].start), 0, 0.999) };
 }
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+// Time is rounded to small steps, so a plate is painted again only when something on it has moved.
+const clockwork = {
+  on: (id) => still ? Number(film.t >= film.lines[id].start) : Math.round(ease((film.t - film.lines[id].start) / FADE) * 16) / 16,
+  during: (id) => { const l = film.lines[id]; return Math.round(clamp((film.t - l.start) / (l.end - l.start) * (still ? 9 : 1)) * 120) / 120; },
+  knob: (c) => { const { knob } = film.chapters[c]; return film.knob !== null && spotNow().c === c ? film.knob : knob.at(clockwork); },
+};
+/** Painting a plate is slow, so a playing film paints at most one in each frame, starting with those in view. */
+function paintFilm() {
+  const { view } = lineNow(), order = [...film.paint].sort((a, b) => view.includes(b.plate) - view.includes(a.plate) || a.at - b.at);
+  for (const p of order) {
+    if (p.seen?.every(([kind, id, was]) => clockwork[kind](id) === was)) continue;
+    const seen = p.seen = [], watch = (kind) => (id) => { const now = clockwork[kind](id); seen.push([kind, id, now]); return now; };
+    p.at = performance.now();
+    p.draw({ on: watch("on"), during: watch("during"), knob: watch("knob") });
+    if (film.playing) return;
+  }
+}
+const lineNow = () => { const { c, l } = spotNow(); return film.chapters[c].lines[l]; };
+/** Narrow windows show one plate at a time. Without 3D there is no wall of quotes, so the changed weight stays in view. */
+const filmView = () => { const { view, focus } = lineNow(); if (scene.flat && !view.length) return [CHANGED]; return innerWidth <= 820 && view.length ? [focus ?? view.at(-1)] : view; };
+function filmCamera() {
+  if (scene.flat) return flatPicture();
+  const list = filmView().map((n) => scene.plates[n]), room = openRoom(), { zoom } = lineNow(), { field } = scene;
+  if (!list.length) return scene.look({ target: [9 - 0.9, 0.05, -15], fit: [field.w + 3.6, field.h + 1.5], room, speed: 4.5, wall: 1 });
+  if (zoom && innerWidth <= 820) return scene.look({ target: part(SHEET, zoom.x, zoom.y), fit: zoom.fit, yaw: 0.2, pitch: 0.03, room, speed: 4.5, wall: 0 });
+  const left = Math.min(...list.map((p) => p.x - p.w / 2)), right = Math.max(...list.map((p) => p.x + p.w / 2));
+  scene.look({ target: [(left + right) / 2, 0, list.reduce((sum, p) => sum + p.z, 0) / list.length], fit: [right - left + 0.6, Math.max(...list.map((p) => p.h)) + 0.4], yaw: list.length > 1 ? 0.24 : 0.2, pitch: 0.03, room, speed: 4.5, wall: 0 });
+}
+/** Finds the quotes that go wrong when the film's price weight changes, ready for the wall. */
+function lookAhead() {
+  const cents = higherPrice(), key = `${asked.product} ${cents} ${csv}`;
+  if (scene.flat || (film.red?.key === key && film.red.done)) return;
+  const red = film.red = { key, ready: false, done: false, states: new Uint8Array(scene.field.states.length).fill(1) }, w = priceWeight();
+  // The changed product goes first, so the wall is ready soon. The rest are still checked.
+  const mine = (tile) => Math.floor(tile / sheet.terms.length) === asked.product, tiles = allTiles().sort((a, b) => mine(b) - mine(a));
+  let left = sheet.terms.length;
+  check(tiles, (tile, found) => { mark(red.states, tile, found.ranges); if (!--left) { red.ready = true; drawFilm(); } },
+    () => { red.done = true; film.wall = null; drawFilm(); }, false, [{ tensor: w.tensor, cell: w.cell, value: cents }]);
+}
+function paintWall(kind) {
+  if (scene.flat || film.wall === kind) return;
+  film.wall = kind;
+  if (kind === "red") scene.field.states.set(film.red.states); else scene.field.states.fill(kind === "back" ? 1 : 0);
+  scene.sendStates();
+}
 function drawFilm() {
   if (mode !== "learn") return;
-  const canvas = $("film"), box = canvas.getBoundingClientRect(), dense = Math.min(devicePixelRatio || 1, 2);
-  if (!box.width || !box.height) return;
-  const [w, h] = [Math.round(box.width * dense), Math.round(box.height * dense)];
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  pen = canvas.getContext("2d");
-  tall = box.width < 820;
-  high = clamp(1200 * box.height / box.width, 390, 540);
-  const [W, H] = tall ? [400, 490] : [1200, high], s = Math.min(w / (W + 6), h / (H + 6));
-  pen.setTransform(1, 0, 0, 1, 0, 0); pen.clearRect(0, 0, w, h);
-  pen.setTransform(s, 0, 0, s, (w - W * s) / 2, (h - H * s) / 2);
-  const { c, l } = spotNow(), chapter = film.chapters[c], line = (i) => chapter.lines[i];
-  const time = { on: (i) => ease((film.t - line(i).start + (still ? FADE : 0)) / FADE), during: (i) => clamp((film.t - line(i).start) / (line(i).end - line(i).start) * (still ? 9 : 1)) };
-  const { knob } = chapter, number = knob ? film.knob ?? knob.at(time) : 0;
-  chapter.draw({ ...time, knob: number });
-  // The words and controls outside the picture
-  const text = film.knob !== null && chapter.tried ? chapter.tried : line(l).text;
-  if ($("words").lastChild?.textContent !== text || $("words").firstChild.textContent !== chapter.title) { say(chapter.title, text); if (still || !film.playing) requestAnimationFrame(fitFilm); }
+  const { c, l } = spotNow(), chapter = film.chapters[c], line = chapter.lines[l], { knob } = chapter;
+  paintFilm();
+  const text = film.knob !== null && chapter.tried ? chapter.tried : line.text;
+  if ($("words").lastChild?.textContent !== text || $("words").firstChild.textContent !== chapter.title) say(chapter.title, text);
+  $("ask").hidden = Boolean(knob); $("knob").hidden = !knob;
+  if (film.shown !== line) {
+    film.shown = line;
+    const reached = Math.max(-1, ...line.view.map((n) => ROUTE.indexOf(n)));
+    ROUTE.forEach((n, i) => { scene.plates[n].goal = !line.view.length ? 0 : line.view.includes(n) ? 1 : i < reached ? 0.3 : 0.05; });
+    scene.setBeams(scene.flat ? [] : (line.beams?.() ?? []).map((b) => ({ ...b, delay: line.start + b.delay })), () => film.t);
+    filmCamera();
+  } else if (scene.flat) flatPicture();
+  // The wall turns red halfway through the line, so the change can be seen.
+  const part = (film.t - line.start) / (line.end - line.start);
+  paintWall(line.wall === "red" && (part > 0.35 || still) && film.red?.ready ? "red" : line.wall === "back" && part < BACK && !still && film.red?.ready ? "red" : line.wall ? "back" : "plain");
+  scene.wake();
+  // The check behind the wall of quotes waits, so the opening stays smooth.
+  if (!film.ahead && film.t > 12) { film.ahead = true; lookAhead(); }
+  const tenth = Math.floor(film.t * 10);
+  if (film.playing && tenth === film.tenth) return;
+  film.tenth = tenth;
   $("seek").value = film.t; $("seek").style.setProperty("--done", `${film.t / film.end * 100}%`);
   $("seek").setAttribute("aria-valuetext", `${clock(film.t)} of ${clock(film.end)}, ${chapter.title}`);
   $("time").textContent = `${clock(film.t)} / ${clock(film.end)}`;
   $("chapter").value = c;
-  $("ask").hidden = Boolean(knob); $("knob").hidden = !knob;
   if (knob) {
-    const input = $("dial");
+    const input = $("dial"), number = clockwork.knob(c);
     $("dial-name").textContent = knob.label;
-    [input.min, input.max, input.step] = [knob.min, typeof knob.max === "function" ? knob.max() : knob.max, knob.step];
+    [input.min, input.max, input.step] = [knob.min, knob.max, knob.step];
     input.value = number; $("dial-value").textContent = knob.show(Number(number)); input.setAttribute("aria-valuetext", knob.show(Number(number)));
   }
 }
@@ -401,7 +324,7 @@ function tick(now) {
   if (film.voice) speak(line);
   // The picture waits for the voice to finish its sentence.
   film.t = film.voice && film.wait ? Math.min(film.t + step, line.end - 0.01) : film.t + step;
-  if (film.t >= film.end) { film.t = film.end - 0.01; playFilm(false); }
+  if (film.t >= film.end) { film.t = film.end - 0.01; playFilm(false); $("play").textContent = "Watch again"; }
   drawFilm();
   requestAnimationFrame(tick);
 }
@@ -435,6 +358,7 @@ function stepFilm(by) {
 }
 function openFilm() {
   writeFilm();
+  film.wall = null; film.ahead = false; film.tenth = -1;
   $("seek").max = film.end;
   $("seek").style.setProperty("--marks", film.chapters.slice(1).map((c) => { const at = c.start / film.end * 100; return `linear-gradient(90deg, transparent calc(${at}% - 1px), var(--ground) calc(${at}% - 1px) calc(${at}% + 2px), transparent calc(${at}% + 2px))`; }).join(","));
   $("chapter").replaceChildren(...film.chapters.map((c, i) => Object.assign(el("option", "", `${i + 1}. ${c.title}`), { value: i })));
@@ -455,7 +379,7 @@ function setUpFilm() {
     const number = Number($("dial").value), { c } = spotNow(), { knob, lines } = film.chapters[c];
     if (film.playing) playFilm(false);
     // Skip to the part of the chapter that shows what the control does.
-    if (film.t < lines[knob.from ?? 2].end - 0.1) film.t = lines[knob.from ?? 2].end - 0.05;
+    if (film.t < lines[knob.from].end - 0.1 || !lineNow().view.length) film.t = lines[knob.from].end - 0.05;
     film.knob = number; drawFilm();
   };
 }

@@ -195,7 +195,11 @@ impl<'a> Runner<'a> {
 
     /// The number the model gives after the last token.
     pub fn output(&self) -> f64 {
-        self.last.iter().zip(&self.model.readout).map(|(x, w)| x * w).sum()
+        self.read_off(&self.model.readout)
+    }
+    /// Any other number held after the last token.
+    pub fn read_off(&self, weights: &[f64]) -> f64 {
+        self.last.iter().zip(weights).map(|(x, w)| x * w).sum()
     }
 }
 
