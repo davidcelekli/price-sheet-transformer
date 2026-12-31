@@ -247,7 +247,7 @@ function script() {
       lines: [
         "Next, the feed-forward layers multiply what the heads found. Finance would write the same thing as one formula.",
         `Price times seats: ${dollars(v("quote price"))} × ${seats} is ${dollars(v("price × quantity"))} a month.`,
-        `The term is ${months(term.months)} at ${100 - term.off}% of the price, and the volume tier is ${plain(v("found tier keep %"))}%. Together, that equals ${plain(factors)} months at full price.`,
+        `The term is ${months(term.months)} at ${100 - term.off}% of the price, and the volume tier is ${plain(v("found tier keep %"))}%. Together, that equals ${months(factors)} at full price.`,
         `The last layer multiplies the two: ${total(q.output)}. An ordinary calculator gives exactly the same amount.`,
       ],
       draw({ on }) {
@@ -259,8 +259,8 @@ function script() {
         type(`= ${total(q.expected)}`, left.x, left.y + left.h * 0.92, tall ? 20 : 32, { alpha: on(3) });
         const step = (block, label, text, i) => ({ cells: [block, label, text], alpha: on(i), mark: lit(i), colors: [MINT] });
         table({ ...right, h: right.h * 0.78 }, [0, 0.24, 0.62], [
-          step("Block 2", "Price × seats", dollars(v("price × quantity")), 1), step("Block 2", "Term", `${plain(v("months × term keep %") / 100)} months`, 2),
-          step("Block 3", "Volume tier", `${plain(v("found tier keep %"))}%`, 2), step("Block 3", "All factors", `${plain(factors)} months`, 2), step("Block 4", "Total", total(q.output), 3),
+          step("Block 2", "Price × seats", dollars(v("price × quantity")), 1), step("Block 2", "Term", months(v("months × term keep %") / 100), 2),
+          step("Block 3", "Volume tier", `${plain(v("found tier keep %"))}%`, 2), step("Block 3", "All factors", months(factors), 2), step("Block 4", "Total", total(q.output), 3),
         ]);
         type(total(q.output), right.x, right.y + right.h * 0.92, tall ? 20 : 32, { alpha: on(3) });
       },

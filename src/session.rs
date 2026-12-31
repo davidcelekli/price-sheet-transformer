@@ -3,6 +3,7 @@
 use crate::calculator::calculate;
 use crate::check;
 use crate::compile::{CHANNELS, Compiled, compile};
+use crate::deal::{self, Deal, Desk};
 use crate::model::{Matrix, Model};
 use crate::sheet::{self, MAX_QUANTITY, Sheet};
 use std::fmt::Write;
@@ -11,6 +12,7 @@ pub struct Session {
     sheet: Sheet,
     original: Compiled,
     compiled: Compiled,
+    desk: Desk,
 }
 
 fn text(s: &str) -> String {
@@ -29,6 +31,12 @@ fn number(x: f64) -> String {
 }
 fn list<T>(items: impl IntoIterator<Item = T>, show: impl Fn(T) -> String) -> String {
     format!("[{}]", items.into_iter().map(show).collect::<Vec<_>>().join(","))
+}
+
+/// Reads a line such as 1:250, for 250 of the second item.
+fn line(word: &str) -> Option<(usize, u32)> {
+    let (item, quantity) = word.split_once(':')?;
+    Some((item.parse().ok()?, quantity.parse().ok()?))
 }
 
 /// Every weight matrix with its group, and a function that names a cell by row and column.
@@ -62,7 +70,7 @@ impl Session {
     pub fn new(csv: &str) -> Result<Self, String> {
         let sheet = sheet::parse(csv)?;
         let compiled = compile(&sheet)?;
-        Ok(Session { sheet, original: compiled.clone(), compiled })
+        Ok(Session { sheet, original: compiled.clone(), compiled, desk: Desk::new(deal::rate_card()) })
     }
 
     pub fn request(&mut self, request: &str) -> Result<String, String> {
@@ -96,8 +104,74 @@ impl Session {
                 }
                 Ok(self.quote(product, quantity as u32, term))
             }
+            "deal-card" => Ok(self.rate_card()),
+            "deal-price" => {
+                let cents = index(2)?;
+                if !(1..=10_000_000).contains(&cents) {
+                    return Err("Enter a price from $0.01 to $100,000.".into());
+                }
+                let mut items = self.desk.items.clone();
+                items.get_mut(index(1)?).ok_or("That item is not on the rate card.")?.cents = cents as u32;
+                self.desk = Desk::new(items);
+                Ok("true".into())
+            }
+            "deal-check" => {
+                let (answers, wrong) = self.desk.check(index(1)? as u64, index(2)? as u32);
+                Ok(format!(r#"{{"answers":{answers},"wrong":{wrong}}}"#))
+            }
+            "deal" => {
+                let deal = Deal { term: index(1)?, discount: index(2)? as u32, billing: index(3)?, lines: words[4..].iter().map(|w| line(w)).collect::<Option<_>>().ok_or("A line is not complete.")? };
+                let fits = deal.term < deal::TERMS.len() && deal.discount <= deal::TOP_DISCOUNT && deal.billing < deal::BILLING.len() && deal.lines.len() <= deal::LINES;
+                if !fits || deal.lines.iter().any(|(item, _)| *item >= self.desk.items.len()) {
+                    return Err("That is not on the rate card.".into());
+                }
+                if deal.lines.iter().any(|(_, quantity)| !(1..=deal::MOST).contains(quantity)) {
+                    return Err("Enter a whole number from 1 to 9,999.".into());
+                }
+                self.deal(&deal)
+            }
             _ => Err("Unknown request.".into()),
         }
+    }
+
+    fn rate_card(&self) -> String {
+        let weights = |m: &Matrix| (m.cells.len(), m.cells.iter().filter(|w| **w != 0.0).count());
+        let model = &self.desk.model;
+        let parts = model.blocks.iter().flat_map(|b| {
+            let heads = b.heads.iter().flat_map(|h| [&h.query, &h.key, &h.value, &h.output]);
+            heads.chain([&b.ffn.gate, &b.ffn.value, &b.ffn.output])
+        });
+        let (all, used) = parts.chain([&model.embed, &model.position]).map(weights).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        format!(
+            r#"{{"items":{},"terms":{},"billing":{},"tiers":{},"weights":{all},"used":{used},"heads":{}}}"#,
+            list(&self.desk.items, |i| format!(r#"{{"name":{},"unit":{},"cents":{},"recurring":{},"tiered":{}}}"#, text(i.name), text(i.unit), i.cents, i.recurring, i.tiered)),
+            list(&deal::TERMS, |t| format!(r#"{{"name":{},"months":{},"off":{}}}"#, text(t.0), t.1, t.2)),
+            list(&deal::BILLING, |b| format!(r#"{{"name":{},"months":{}}}"#, text(b.0), b.1)),
+            list(&deal::TIERS, |t| format!(r#"{{"from":{},"off":{}}}"#, t.0, t.1)),
+            list(model.blocks.iter().flat_map(|b| &b.heads), |h| text(&h.name)),
+        )
+    }
+
+    /// The answers, with every attention weight that isn't zero as [token, head, source, share].
+    fn deal(&self, deal: &Deal) -> Result<String, String> {
+        let (answers, trace) = self.desk.answer(deal)?;
+        let mut reads = vec![];
+        for (t, heads) in trace.attention.iter().enumerate() {
+            for (h, shares) in heads.iter().enumerate() {
+                reads.extend(shares.iter().enumerate().skip(1).filter(|(_, w)| **w != 0.0).map(|(i, w)| format!("[{t},{h},{i},{}]", number(*w))));
+            }
+        }
+        let names = self.desk.channels();
+        Ok(format!(
+            r#"{{"answers":{},"tokens":{},"reads":[{}],"state":{}}}"#,
+            list(&answers, |a| format!(r#"{{"token":{},"output":{},"expected":{},"right":{}}}"#, a.token, number(a.output), a.expected, a.right())),
+            list(self.desk.tokens(deal), |t| text(&self.desk.model.vocab[t])),
+            reads.join(","),
+            list(&trace.state, |row| {
+                let named = row.iter().enumerate().filter(|(_, x)| **x != 0.0);
+                format!("{{{}}}", named.map(|(c, x)| format!("{}:{}", text(names[c]), number(*x))).collect::<Vec<_>>().join(","))
+            }),
+        ))
     }
 
     fn describe(&self) -> String {

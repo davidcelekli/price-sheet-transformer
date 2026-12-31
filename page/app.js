@@ -59,7 +59,7 @@ if (!scene) {
 }
 
 let csv, sheet, weights, quote, sound, asked = { product: 2, seats: 250, term: 1 };
-let mode = "quote", stage = 0, timer = 0, changes = [], game = null;
+let mode = "deal", stage = 0, timer = 0, changes = [], game = null;
 
 // The background worker
 let job = 0, onPart = () => {}, post;
@@ -151,7 +151,7 @@ function words() {
     ["This price sheet is a working transformer", "Its weights were calculated from the prices, with no training. Ask for a quote and follow it through the model."],
     ["Two attention heads look things up", `"${quote.tokens[first]}" ${reads(first, 0)}: ${money(v("found price", first) / 100)} a month. "${quote.tokens[first + 6]}" ${reads(first + 6, 1)}: ${months(v("found months", first + 6))}, ${plain(v("found term keep %", first + 6))}% of the price.`],
     ["One head collects the question", `It now holds ${plain(v("quantity"))} seats. The feed-forward layer multiplies ${money(v("quote price") / 100)} by ${plain(v("quantity"))} to get ${money(v("price × quantity") / 100)} a month.`],
-    ["Another head finds the volume tier", `"=" ${reads(last, 3)}: ${plain(v("found tier keep %"))}% of the price. With the term, that makes ${plain(v("all factors") / 10000)} months at full price.`],
+    ["Another head finds the volume tier", `"=" ${reads(last, 3)}: ${plain(v("found tier keep %"))}% of the price. With the term, that makes ${months(v("all factors") / 10000)} at full price.`],
     [total(quote.output), quote.right ? `${name()}, for the whole term. An ordinary calculator gives exactly the same amount.` : `This is wrong. The calculator gives ${total(quote.expected)}. Red marks every value the change has touched.`],
     [`All ${plain(sheet.products.length * sheet.terms.length * 9999)} quotes`, "Each point is one quote. Every tile is a product and term, and every line in it is a hundred seats. Yours is circled."],
   ][stage];
@@ -231,7 +231,7 @@ function drawPlates() {
   ]);
   simple(scene.plates[3], [
     ["Volume tier", 0.15, 34, MINT, 0.75], [`${plain(v("found tier keep %"))}% of the price`, 0.35, 78, color("found tier keep %")],
-    [`${plain(v("all factors") / 10000)} months`, 0.63, 112, color("all factors")], ["at full price", 0.83, 38, WHITE, 0.7],
+    [months(v("all factors") / 10000), 0.63, 112, color("all factors")], ["at full price", 0.83, 38, WHITE, 0.7],
   ]);
   simple(scene.plates[4], [["Total", 0.18, 34, MINT, 0.75], [total(quote.output), 0.48, 128, quote.right ? WHITE : RED], [name(), 0.8, 42, WHITE, 0.75]]);
 }
@@ -299,7 +299,7 @@ function pose(step) {
   const narrow = innerWidth <= 820, side = document.body.classList.contains("side"), { field, plates } = scene;
   const foot = $("foot").getBoundingClientRect(), pad = narrow && side ? 0 : parseFloat(getComputedStyle($("foot")).paddingTop);
   const room = { left: narrow ? 8 : 32, right: innerWidth - (side && !narrow ? 408 : narrow ? 8 : 32), top: document.querySelector("header").offsetHeight + 4, bottom: foot.top + pad - 8 };
-  if (mode === "learn") return scene.look({ target: [9, 0, -15], fit: [16, 9], yaw: 0.35, pitch: 0.1, room: { left: 0, right: innerWidth, top: 0, bottom: innerHeight }, wall: 0.16 });
+  if (mode === "learn" || mode === "deal") return scene.look({ target: [9, 0, -15], fit: [16, 9], yaw: 0.35, pitch: 0.1, room: { left: 0, right: innerWidth, top: 0, bottom: innerHeight }, wall: 0.16 });
   if (step === 5) return scene.look({ target: [9 - 0.9, 0.05, -15], fit: [field.w + 3.6, field.h + 1.5], room, wall: 1 });
   if (mode === "learn") return;
   const p = plates[step], view = narrow || step === 4 ? { x: p.x, fit: [4.3, 2.9] } : step === 1 ? { x: 2.55, fit: [11.4, 3.7] } : { x: p.x - 1.9, fit: [8.6, 3] };
@@ -311,7 +311,7 @@ function go(step, travelling) {
   stage = step;
   [...$("stages").children].forEach((b, i) => i === step ? b.setAttribute("aria-current", "step") : b.removeAttribute("aria-current"));
   scene.plates.forEach((p, i) => { p.goal = step === 5 ? 0 : i === step ? 1 : i < step ? 0.4 : 0.06; });
-  if (mode === "learn") scene.setBeams([]);
+  if (mode === "learn" || mode === "deal") scene.setBeams([]);
   else if (mode !== "repair") {
     say(...words(), step === 4 && !quote.right);
     scene.setBeams(beamsFor(step));
@@ -543,6 +543,7 @@ function setMode(next) {
   document.body.classList.toggle("learn", next === "learn");
   document.body.classList.toggle("game", next === "repair");
   document.querySelector(`[data-mode=${next}]`).scrollIntoView({ block: "nearest", inline: "center" });
+  $("deal").hidden = next !== "deal"; $("foot").hidden = next === "deal";
   $("film").hidden = $("player").hidden = next !== "learn";
   if (next !== "learn") $("knob").hidden = true;
   $("stages").hidden = next !== "quote" && next !== "break";
@@ -550,6 +551,7 @@ function setMode(next) {
   $("send").textContent = next === "repair" ? "Ask (1 point)" : next === "learn" ? "Use this quote" : "Get the quote";
   if (next === "repair") return startGame(false);
   if (wasBroken && next !== "break") { useChanges([]); restoreField(); }
+  if (next === "deal") { restoreField(); go(5); return show(); }
   if (next === "learn") { go(5); openFilm(); fitFilm(); if (still) stepFilm(0); else playFilm(true); return; }
   if (next === "break") { for (const b of $("presets").children) b.setAttribute("aria-pressed", "false"); return measure(); }
   if (next === "quote") restoreField();
@@ -580,13 +582,13 @@ const rebuild = () => {
 $("rebuild").onclick = rebuild;
 $("sample").onclick = () => { $("csv").value = SAMPLE; rebuild(); };
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && mode !== "quote") return setMode("quote");
+  if (e.key === "Escape" && (mode === "break" || mode === "repair" || mode === "prices") && !e.target.closest("dialog")) return setMode("quote");
   if (mode === "learn" && !e.target.closest("input, select, textarea, button, dialog")) {
     if (e.key === " ") { e.preventDefault(); playFilm(!film.playing); }
     if (e.key === "ArrowRight") stepFilm(1);
     if (e.key === "ArrowLeft") stepFilm(-1);
   }
-  if (e.target.closest("input, select, textarea") || mode === "learn" || mode === "repair" || mode === "prices") return;
+  if (e.target.closest("input, select, textarea") || mode === "learn" || mode === "deal" || mode === "repair" || mode === "prices") return;
   if (e.key === "ArrowRight" && stage < 5) go(stage + 1);
   if (e.key === "ArrowLeft" && stage > 0) go(stage - 1);
 });
@@ -609,5 +611,4 @@ function fitFilm() {
 setUpFilm();
 load(SAMPLE);
 restoreField();
-go(0);
 if (scene.flat) document.querySelector("header").append(Object.assign(el("a", "", "Open the simple version"), { href: "simple.html" }));

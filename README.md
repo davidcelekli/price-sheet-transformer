@@ -1,8 +1,31 @@
 # Price sheet transformer
 
-Turns a price sheet into a small transformer. The weights are calculated from the sheet, not trained.
+A small transformer that fills in an order form, and shows where every amount came from. Its weights are calculated from the price list, not trained.
 
-It shows how attention can look something up: one head finds the product's price, one finds the term, and one finds the volume tier. For real quotes, an ordinary formula is simpler and faster.
+![An order form between its rate card and its totals. Light runs from the software seat price and its discounts, through one line, to the total contract value.](docs/order-form.png)
+
+Open `demo.html` in a browser. It is one file and sends nothing anywhere.
+
+- **Order form:** choose any amount and follow it back to the prices, discounts and terms the model read. Change a price and you change one weight.
+- **Step inside:** follow one quote through the model in 3D.
+- **How it works:** a four-minute interactive film on attention, heads and weights, told with a quote.
+- **Break it:** change a weight and see which quotes go wrong.
+- **Repair game:** one weight is wrong. Find it from the quotes it spoils. There is a new puzzle every day.
+- **Prices:** use your own price sheet. It stays in the page.
+
+This is a teaching tool. For real quotes, an ordinary formula is simpler and faster.
+
+## Two models
+
+| | One quote | Order form |
+|---|---|---|
+| Prices | Seats, with volume tiers and terms | Seats, platform fee, usage, credits, hardware, services, one-time fees |
+| Answers | The total | Up to 8 lines, contract value, annual and monthly recurring, due at signing, invoices for 3 years |
+| Size | 4 blocks, 4 heads | 6 blocks, 7 heads |
+| Weights that aren't zero | 208 of 4,212 | 682 of 24,648 |
+| Checked against an ordinary calculator | All 149,985 quotes in the sample sheet | A sample, because there are too many deals to check them all |
+
+For the order form, the tests check every item at every quantity from 1 to 9,999 for each contract length, at one extra discount, up to the size limit. That is 186,230 lines. They also check 4,000 made-up deals. No amount was wrong. The page can check 1,000 more at a time.
 
 ## Use it
 
@@ -18,7 +41,7 @@ Price every product, term and quantity from 1 to 9,999, and compare each one wit
 cargo run --release -- check sheet.csv
 ```
 
-To see the web page, open `demo.html` in a browser. To rebuild it after a change, you need Python 3 and Rust's web target (`rustup target add wasm32-unknown-unknown`):
+To rebuild the page after a change, you need Python 3 and Rust's web target (`rustup target add wasm32-unknown-unknown`):
 
 ```bash
 ./build.sh
@@ -40,7 +63,7 @@ tier,200,12%
 - Discounts are whole percentages. The term discount applies after the volume discount.
 - A sheet can have up to 12 products, 12 terms and 12 tiers.
 
-## How it works
+## How the one-quote model works
 
 The model reads the sheet's rows, then a question such as `Pro 0 2 5 0 seats 2-year term =`. Only the row tokens hold prices, so the question can't be answered without looking them up.
 
@@ -57,17 +80,37 @@ The model reads the sheet's rows, then a question such as `Pro 0 2 5 0 seats 2-y
 - **Multiplying:** each feed-forward unit computes `ReLU(a) × b`.
 - **Exact totals:** every value is a whole number below 2^53, or an eighth of one. Sheets that could go over the limit are refused.
 
-It is a decoder-only transformer with a causal mask and residual connections. It leaves out layer norm, and it answers with a number, not text. Rounding to cents happens after the model.
+## How the order-form model works
+
+It reads the rate card, then the deal terms, then the lines, then the words of the summary. An answer comes after each `=` and after each summary word.
+
+| Block | Attention | Feed-forward layer |
+|---|---|---|
+| 1 | Finds each item's row. Finds the term's row. | Multiplies each digit by its place |
+| 2 | Each `=` collects its line's item, its digits and the deal terms | Price × quantity. Term × extra discount. Months to count. |
+| 3 | Finds the volume tier | Splits recurring from one-time |
+| 4 and 5 | None | Applies the volume, term and extra discounts |
+| 6 | One head reads all eight lines at once and adds them up | Multiplies by the months each summary word counts |
+
+- **Adding up:** the last head gives each of the eight lines a share of exactly 1/8, then multiplies by 8.
+- **Years:** the months that fall in a year come from two units, `ReLU(months − start)` minus `ReLU(months − start − 12)`.
+- **Limit:** amounts are whole hundred-millionths of a dollar. A deal over about $90 million is refused, because 64-bit numbers could no longer hold it exactly.
+- **Rules:** the term and extra discounts apply to recurring charges only. One-time charges fall due at signing. Totals are added before rounding, so they can differ by a cent from the rounded lines.
+
+## What is left out
+
+Both are decoder-only transformers with a causal mask and residual connections. They leave out layer norm, and they answer with a number, not text. Rounding to cents happens after the model.
 
 ## Code
 
 | File | Job |
 |---|---|
 | `src/sheet.rs` | Reads the price sheet |
-| `src/compile.rs` | Calculates the weights |
+| `src/compile.rs` | Calculates the one-quote weights |
+| `src/deal.rs` | Calculates the order-form weights |
 | `src/model.rs` | Runs the transformer. Knows nothing about prices. |
 | `src/calculator.rs` | The ordinary calculation used as the check |
-| `src/check.rs` | Compares the two |
+| `src/check.rs` | Compares the two for every quote |
 | `src/session.rs`, `src/web.rs`, `page/` | The web page |
 
 ```bash

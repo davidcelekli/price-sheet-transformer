@@ -17,45 +17,68 @@ const WIDTH: usize = CHANNELS.len();
 
 /// Softmax turns a score gap of 1,000 into exp(-1000), which a 64-bit number stores as exactly 0.
 /// Every calculated gap is at least this large, so a lookup reads one row and nothing else.
-const GAP: f64 = 1000.0;
+pub const GAP: f64 = 1000.0;
 
-type Weights<'a> = &'a [(&'a str, f64)];
+pub type Weights<'a> = &'a [(&'a str, f64)];
 
+/// Builds weight matrices from the names of the channels they read and write.
+pub struct Space<'a>(pub &'a [&'static str]);
+impl Space<'_> {
+    pub fn channel(&self, name: &str) -> usize {
+        self.0.iter().position(|c| *c == name).unwrap_or_else(|| panic!("no channel called {name}"))
+    }
+    pub fn vector(&self, weights: Weights) -> Vec<f64> {
+        let mut out = vec![0.0; self.0.len()];
+        for (name, w) in weights {
+            out[self.channel(name)] = *w;
+        }
+        out
+    }
+    pub fn matrix(&self, rows: &[Weights]) -> Matrix {
+        Matrix::new(self.0.len(), rows.iter().map(|row| self.vector(row)).collect())
+    }
+    /// An output matrix: column i writes to channel `to[i]`.
+    pub fn writes(&self, to: &[&str], w: f64) -> Matrix {
+        let rows = self.0.iter().map(|name| to.iter().map(|t| if t == name { w } else { 0.0 }).collect());
+        Matrix::new(to.len(), rows.collect())
+    }
+    /// A value matrix that copies the named channels.
+    pub fn copies(&self, from: &[&str]) -> Matrix {
+        Matrix::new(self.0.len(), from.iter().map(|name| self.vector(&[(name, 1.0)])).collect())
+    }
+
+    /// Scores each row by -(asked id - row id)², leaving out the part that is the same for every row.
+    /// Tokens that ask nothing read the start token, which holds no values.
+    pub fn lookup(&self, name: &str, kind: &str, from: &[&str], to: &[&str]) -> Head {
+        let (asked, is_asked) = (format!("{kind} asked id"), format!("is {kind} asked"));
+        let (id, square, is_row) = (format!("{kind} row id"), format!("{kind} row -id²"), format!("is {kind} row"));
+        Head {
+            name: name.into(),
+            query: self.matrix(&[&[(&asked, 2.0 * GAP)], &[(&is_asked, GAP)], &[("one", GAP)], &[("one", GAP), (&is_asked, -2.0 * GAP)]]),
+            key: self.matrix(&[&[(&id, 1.0)], &[(&square, 1.0)], &[(&is_row, 1.0), ("is start", 1.0), ("one", -1.0)], &[("is start", 1.0)]]),
+            value: self.copies(from),
+            output: self.writes(to, 1.0),
+        }
+    }
+}
+const SPACE: Space = Space(&CHANNELS);
 pub fn channel(name: &str) -> usize {
-    CHANNELS.iter().position(|c| *c == name).unwrap_or_else(|| panic!("no channel called {name}"))
+    SPACE.channel(name)
 }
 fn vector(weights: Weights) -> Vec<f64> {
-    let mut out = vec![0.0; WIDTH];
-    for (name, w) in weights {
-        out[channel(name)] = *w;
-    }
-    out
+    SPACE.vector(weights)
 }
 fn matrix(rows: &[Weights]) -> Matrix {
-    Matrix::new(WIDTH, rows.iter().map(|row| vector(row)).collect())
+    SPACE.matrix(rows)
 }
-/// An output matrix: column i writes to channel `to[i]`.
 fn writes(to: &[&str], w: f64) -> Matrix {
-    let rows = CHANNELS.iter().map(|name| to.iter().map(|t| if t == name { w } else { 0.0 }).collect());
-    Matrix::new(to.len(), rows.collect())
+    SPACE.writes(to, w)
 }
-/// A value matrix that copies the named channels.
 fn copies(from: &[&str]) -> Matrix {
-    Matrix::new(WIDTH, from.iter().map(|name| vector(&[(name, 1.0)])).collect())
+    SPACE.copies(from)
 }
-
-/// Scores each row by -(asked id - row id)², leaving out the part that is the same for every row.
-/// Tokens that ask nothing read the start token, which holds no values.
 fn lookup(name: &str, kind: &str, from: &[&str], to: &[&str]) -> Head {
-    let (asked, is_asked) = (format!("{kind} asked id"), format!("is {kind} asked"));
-    let (id, square, is_row) = (format!("{kind} row id"), format!("{kind} row -id²"), format!("is {kind} row"));
-    Head {
-        name: name.into(),
-        query: matrix(&[&[(&asked, 2.0 * GAP)], &[(&is_asked, GAP)], &[("one", GAP)], &[("one", GAP), (&is_asked, -2.0 * GAP)]]),
-        key: matrix(&[&[(&id, 1.0)], &[(&square, 1.0)], &[(&is_row, 1.0), ("is start", 1.0), ("one", -1.0)], &[("is start", 1.0)]]),
-        value: copies(from),
-        output: writes(to, 1.0),
-    }
+    SPACE.lookup(name, kind, from, to)
 }
 
 /// One gated unit per product: out = ReLU(a) * b. Every value here is zero or more.
