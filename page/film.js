@@ -3,7 +3,7 @@
  * Every frame follows from the time and the current order, so the film can be paused, dragged and changed.
  * The numbers come from the model, or from the small training run below.
  */
-const film = { t: 0, playing: false, speed: 2, voice: false, knob: null, chapters: [], paint: [], end: 0, last: 0, said: -1, wait: false, shown: null, wall: null, red: null };
+const film = { t: 0, playing: false, speed: 1.5, voice: false, knob: null, chapters: [], paint: [], end: 0, last: 0, said: -1, wait: false, shown: null, wall: null, red: null };
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
 const mix = (a, b, t) => a + (b - a) * t;
@@ -129,7 +129,7 @@ function script() {
   const rowKind = (n) => n <= sheet.products.length ? 0 : n <= sheet.products.length + sheet.terms.length ? 1 : 2, ids = [productRow, termRow, tierRow];
   const paint = [
     [COMPANIES, ({ on }) => sheetOf(COMPANIES, "Seller", () => {
-      type(SELLER.name, 34, 92, 42, { room: 532 }); type(SELLER.about, 34, 140, 23, { alpha: 0.75, room: 532 });
+      const s = on("seller"); type(SELLER.name, 34, 92, 42, { alpha: s, room: 532 }); type(SELLER.about, 34, 140, 23, { alpha: 0.75 * s, room: 532 });
       const a = on("client"); fill(34, 196, 532 * a, 1, MINT, 0.5);
       type("Client", 34, 240, 23, { color: MINT, alpha: 0.85 * a }); type(client, 34, 290, 42, { alpha: a, room: 532 }); type("Wants every ward on one schedule.", 34, 338, 23, { alpha: 0.75 * a, room: 532 });
     })],
@@ -222,9 +222,10 @@ const FADE = 0.9;
 function writeFilm() {
   const place = film.chapters.length ? spotNow() : null, { chapters, paint } = script();
   let t = 0;
+  // Each subtitle comes up first. The picture moves at `show`, once there has been time to start reading.
   film.lines = {};
   film.chapters = chapters.map((c) => {
-    const lines = c.lines.map((line) => { const start = t; t += Math.max(3.2, line.text.split(" ").length * 0.29 + 1); return film.lines[line.id] = { ...line, start, end: t }; });
+    const lines = c.lines.map((line) => { const start = t, words = line.text.split(" ").length, show = start + 0.4 + words * 0.11; t = Math.max(show + 2.8, start + words * 0.29 + 1.6); return film.lines[line.id] = { ...line, start, show, end: t }; });
     return { ...c, lines, start: lines[0].start, end: t };
   });
   film.paint = paint.map(([plate, draw]) => ({ plate, draw, seen: null, at: 0 }));
@@ -240,13 +241,13 @@ function spotNow() {
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 // Time is rounded to small steps, so a plate is painted again only when something on it has moved.
 const clockwork = {
-  on: (id) => still ? Number(film.t >= film.lines[id].start) : Math.round(ease((film.t - film.lines[id].start) / FADE) * 16) / 16,
-  during: (id) => { const l = film.lines[id]; return Math.round(clamp((film.t - l.start) / (l.end - l.start) * (still ? 9 : 1)) * 120) / 120; },
+  on: (id) => still ? Number(film.t >= film.lines[id].show) : Math.round(ease((film.t - film.lines[id].show) / FADE) * 16) / 16,
+  during: (id) => { const l = film.lines[id]; return Math.round(clamp((film.t - l.show) / (l.end - l.show) * (still ? 9 : 1)) * 120) / 120; },
   knob: (c) => { const { knob } = film.chapters[c]; return film.knob !== null && spotNow().c === c ? film.knob : knob.at(clockwork); },
 };
 /** Painting a plate is slow, so a playing film paints at most one in each frame, starting with those in view. */
 function paintFilm() {
-  const { view } = lineNow(), order = [...film.paint].sort((a, b) => view.includes(b.plate) - view.includes(a.plate) || a.at - b.at);
+  const { view } = sceneNow(), order = [...film.paint].sort((a, b) => view.includes(b.plate) - view.includes(a.plate) || a.at - b.at);
   for (const p of order) {
     if (p.seen?.every(([kind, id, was]) => clockwork[kind](id) === was)) continue;
     const seen = p.seen = [], watch = (kind) => (id) => { const now = clockwork[kind](id); seen.push([kind, id, now]); return now; };
@@ -255,12 +256,13 @@ function paintFilm() {
     if (film.playing) return;
   }
 }
-const lineNow = () => { const { c, l } = spotNow(); return film.chapters[c].lines[l]; };
+/** The line whose picture is showing. It changes a moment after the subtitle. */
+const sceneNow = () => { const lines = Object.values(film.lines); return lines.findLast((l) => film.t >= l.show) ?? lines[0]; };
 /** Narrow windows show one plate at a time. Without 3D there is no wall of quotes, so the changed weight stays in view. */
-const filmView = () => { const { view, focus } = lineNow(); if (scene.flat && !view.length) return [CHANGED]; return innerWidth <= 820 && view.length ? [focus ?? view.at(-1)] : view; };
+const filmView = () => { const { view, focus } = sceneNow(); if (scene.flat && !view.length) return [CHANGED]; return innerWidth <= 820 && view.length ? [focus ?? view.at(-1)] : view; };
 function filmCamera() {
   if (scene.flat) return flatPicture();
-  const list = filmView().map((n) => scene.plates[n]), room = openRoom(), { zoom } = lineNow(), { field } = scene;
+  const list = filmView().map((n) => scene.plates[n]), room = openRoom(), { zoom } = sceneNow(), { field } = scene;
   if (!list.length) return scene.look({ target: [9 - 0.9, 0.05, -15], fit: [field.w + 3.6, field.h + 1.5], room, speed: 4.5 * Math.max(1, film.speed), wall: 1 });
   if (zoom && innerWidth <= 820) return scene.look({ target: part(SHEET, zoom.x, zoom.y), fit: zoom.fit, yaw: 0.2, pitch: 0.03, room, speed: 4.5 * Math.max(1, film.speed), wall: 0 });
   const left = Math.min(...list.map((p) => p.x - p.w / 2)), right = Math.max(...list.map((p) => p.x + p.w / 2));
@@ -285,20 +287,20 @@ function paintWall(kind) {
 }
 function drawFilm() {
   if (mode !== "learn") return;
-  const { c, l } = spotNow(), chapter = film.chapters[c], line = chapter.lines[l], { knob } = chapter;
+  const { c, l } = spotNow(), chapter = film.chapters[c], line = sceneNow(), { knob } = chapter;
   paintFilm();
-  const text = film.knob !== null && chapter.tried ? chapter.tried : line.text;
+  const text = film.knob !== null && chapter.tried ? chapter.tried : chapter.lines[l].text;
   if ($("words").lastChild?.textContent !== text || $("words").firstChild.textContent !== chapter.title) say(chapter.title, text);
   $("ask").hidden = Boolean(knob); $("knob").hidden = !knob;
   if (film.shown !== line) {
     film.shown = line;
     const reached = Math.max(-1, ...line.view.map((n) => ROUTE.indexOf(n)));
     ROUTE.forEach((n, i) => { scene.plates[n].goal = !line.view.length ? 0 : line.view.includes(n) ? 1 : i < reached ? 0.3 : 0.05; });
-    scene.setBeams(scene.flat ? [] : (line.beams?.() ?? []).map((b) => ({ ...b, delay: line.start + b.delay })), () => film.t);
+    scene.setBeams(scene.flat ? [] : (line.beams?.() ?? []).map((b) => ({ ...b, delay: line.show + b.delay })), () => film.t);
     filmCamera();
   } else if (scene.flat) flatPicture();
   // The wall turns red halfway through the line, so the change can be seen.
-  const part = (film.t - line.start) / (line.end - line.start);
+  const part = (film.t - line.show) / (line.end - line.show);
   paintWall(line.wall === "red" && (part > 0.35 || still) && film.red?.ready ? "red" : line.wall === "back" && part < BACK && !still && film.red?.ready ? "red" : line.wall ? "back" : "plain");
   scene.wake();
   // The check behind the wall of quotes waits, so the opening stays smooth.
@@ -379,7 +381,7 @@ function setUpFilm() {
     const number = Number($("dial").value), { c } = spotNow(), { knob, lines } = film.chapters[c];
     if (film.playing) playFilm(false);
     // Skip to the part of the chapter that shows what the control does.
-    if (film.t < lines[knob.from].end - 0.1 || !lineNow().view.length) film.t = lines[knob.from].end - 0.05;
+    if (film.t < lines[knob.from].end - 0.1 || !sceneNow().view.length) film.t = lines[knob.from].end - 0.05;
     film.knob = number; drawFilm();
   };
 }

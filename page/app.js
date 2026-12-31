@@ -308,11 +308,13 @@ function flatPicture() {
     canvas.getContext("2d").drawImage(art, cell * (i + 0.5) - w / 2, (canvas.height - h) / 2, w, h);
   });
 }
+/** Where the picture can start: under the menu, or under the film's subtitles. */
+const openTop = () => (mode === "learn" ? $("words").getBoundingClientRect().bottom : document.querySelector("header").offsetHeight) + 4;
 /** The part of the window, in pixels, that no text or panel covers. */
 function openRoom() {
   const narrow = innerWidth <= 820, side = document.body.classList.contains("side");
   const foot = $("foot").getBoundingClientRect(), pad = narrow && side ? 0 : parseFloat(getComputedStyle($("foot")).paddingTop);
-  return { left: narrow ? 8 : 32, right: innerWidth - (side && !narrow ? 408 : narrow ? 8 : 32), top: document.querySelector("header").offsetHeight + 4, bottom: foot.top + pad - 8 };
+  return { left: narrow ? 8 : 32, right: innerWidth - (side && !narrow ? 408 : narrow ? 8 : 32), top: openTop(), bottom: foot.top + pad - 8 };
 }
 function pose(step) {
   if (scene.flat) return flatPicture();
@@ -612,10 +614,10 @@ addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft" && stage > 0) go(stage - 1);
 });
 let resized;
-addEventListener("resize", () => { clearTimeout(resized); resized = setTimeout(() => { pose(stage); }, 120); });
-/** Places the flat picture between the menu and the words, clear of any panel. */
+addEventListener("resize", () => { clearTimeout(resized); resized = setTimeout(() => { measureMenu(); pose(stage); }, 120); });
+/** Places the flat picture in the open part of the window, clear of any panel. */
 function placeFilm() {
-  const top = document.querySelector("header").offsetHeight + 4, bottom = $("foot").getBoundingClientRect().top - 4, narrow = innerWidth <= 820;
+  const top = openTop(), bottom = $("foot").getBoundingClientRect().top - 4, narrow = innerWidth <= 820;
   const side = narrow ? 10 : Math.max(32, (innerWidth - 1500) / 2), panel = document.body.classList.contains("side") && !narrow ? 376 : 0;
   const width = innerWidth - side * 2 - panel, height = Math.max(0, bottom - top);
   Object.assign($("film").style, { left: `${side}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
@@ -625,3 +627,6 @@ setUpFilm();
 load(SAMPLE);
 restoreField();
 if (scene.flat) document.querySelector("header").append(Object.assign(el("a", "", "Open the simple version"), { href: "simple.html" }));
+/** The menu can wrap, so the subtitles under it follow its real height. */
+function measureMenu() { document.body.style.setProperty("--menu", `${document.querySelector("header").offsetHeight}px`); }
+measureMenu();

@@ -8,7 +8,7 @@ A small transformer that fills in an order form, and shows where every amount ca
 
 The page is one file and sends your prices and deals nowhere. You can also download `index.html` and open it offline.
 
-- **How it works:** a film of about a minute and a half, inside the model in 3D. It follows one company's order from the variables to the total, and explains tokens, attention heads, layers and weights in plain words. It has subtitles, and you can slow it down, pause it, change the order or change a weight.
+- **How it works:** a two-minute film, inside the model in 3D. It follows one company's order from the variables to the total, and explains tokens, attention heads, layers and weights in plain words. The subtitles sit above the picture, and each one comes up before the picture moves. You can change the speed, pause it, change the order or change a weight.
 - **Order form:** pick an example client, change the deal, and give any monthly line a yearly price increase. Choose any amount and follow it back to the prices, discounts and terms the model read. Change a price and you change one weight.
 - **Break it:** change a weight and see which quotes go wrong.
 - **Prices:** use your own price sheet. It stays in the page.
