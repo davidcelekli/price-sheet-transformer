@@ -4,7 +4,9 @@ A small transformer that fills in an order form, and shows where every amount ca
 
 ![An order form between its rate card and its totals. Light runs from the software seat price and its discounts, through one line, to the total contract value.](docs/order-form.png)
 
-Open `demo.html` in a browser. It is one file and sends nothing anywhere.
+**[Try it in your browser](https://davidcelekli.github.io/price-sheet-transformer/)**
+
+The page is one file and sends your prices and deals nowhere. You can also download `index.html` and open it offline.
 
 - **Order form:** choose any amount and follow it back to the prices, discounts and terms the model read. Change a price and you change one weight.
 - **Step inside:** follow one quote through the model in 3D.
